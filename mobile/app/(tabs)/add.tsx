@@ -390,7 +390,8 @@ export default function AddItemScreen() {
                 setStep('expiry'); // keep the item + its photo — just leave the camera
               } else {
                 // Fresh attempt — drop a cancelled scan's leftovers so the next
-                // capture doesn't inherit a stale photo or produce matches.
+                // capture doesn't inherit a stale photo, barcode or matches.
+                setEan('');
                 setPhotoUri(undefined);
                 setProduceMatches([]);
                 setColorFp(undefined);

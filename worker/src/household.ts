@@ -141,22 +141,25 @@ export async function leaveHousehold(request: Request, env: Env): Promise<Respon
     await drainInventoryWrites(`hh:${code}`);
     await copyInventory(env, `hh:${code}`, user.id);
   }
-  // Deleting the member key is the write cutoff — inventoryOwner routes this
-  // user's new writes to the personal namespace from here on (also runs when
-  // the household record is already gone, to clear any stale member key).
+  // Cutoff: member-key delete + user.household clear together. From here the
+  // leaver's saves resolve to the personal namespace, so nothing accepted
+  // after this point can land only in the shared inventory. putUser sits last
+  // in the membership change so a failed attempt stays retryable — every step
+  // above is idempotent. A failure below leaves stragglers in the shared
+  // namespace (visible to remaining members) or an orphan record — never a
+  // write acknowledged but lost.
   await deleteHouseholdMember(env, code, user.id);
+  user.household = undefined;
+  await putUser(env, user);
   if (h) {
-    // Writes already bound to hh may still be queued — drain and snapshot once
-    // more so none are stranded or orphaned, then clean up if last member.
+    // Saves bound to hh before the cutoff may still be queued — drain and
+    // snapshot once more so none are stranded or orphaned, then clean up if
+    // this was the last member.
     await drainInventoryWrites(`hh:${code}`);
     await copyInventory(env, `hh:${code}`, user.id);
     if ((await listHouseholdMemberIds(env, code)).length === 0) {
       await deleteHousehold(env, code);
     }
   }
-  // user.household clears last so an interrupted attempt stays retryable —
-  // every step above is idempotent and re-runs on the next leave call.
-  user.household = undefined;
-  await putUser(env, user);
   return jsonResponse({ ok: true }, 200, env);
 }
