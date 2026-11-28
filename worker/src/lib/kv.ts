@@ -170,11 +170,11 @@ export async function deleteHousehold(env: Env, code: string): Promise<void> {
 export async function inventoryOwner(env: Env, userId: string): Promise<string> {
   const user = await getUser(env, userId);
   if (!user?.household) return userId;
-  // The member key is authoritative — a stale user.household (e.g. a leave that
-  // deleted membership but failed before putUser) must not keep routing
-  // reads/writes into a household the user is no longer part of.
-  const member = await env.FOODIE_KV.get(`hhmember:${user.household}:${userId}`);
-  return member ? `hh:${user.household}` : userId;
+  // Route on the household record, not a lone member-key read — a fresh join's
+  // hhmember put can still be invisible to an edge-cached read (propagation
+  // lag), while a missing record confirms the household was torn down.
+  const h = await getHousehold(env, user.household);
+  return h ? `hh:${user.household}` : userId;
 }
 
 /**
@@ -204,8 +204,16 @@ export async function copyInventory(
   const items = mergeItemsByVersion(toItems ?? [], fromItems ?? []).filter(
     (c) => !gone.has(c.id),
   );
-  await env.FOODIE_KV.put(`items:${toOwner}`, JSON.stringify(items));
-  await env.FOODIE_KV.put(`tombstones:${toOwner}`, JSON.stringify(tombstones));
+  // Write through the destination's write queue so the copy serializes with
+  // flushInventoryWrites — a queued client write can't overwrite (or be
+  // overwritten by) this copy. Flush re-merges against stored state, which
+  // keeps the union idempotent.
+  await enqueueWrite(toOwner, {
+    env,
+    items,
+    tombstones,
+    mergeTombstonesOnFlush: true,
+  });
 }
 
 // ── Items (legacy KV key `cards:` still read for migration) ───────────────────

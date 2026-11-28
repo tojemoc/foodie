@@ -22,11 +22,11 @@ describe('inventoryOwner', () => {
     assert.equal(await inventoryOwner(env as never, 'ghost'), 'ghost');
   });
 
-  it('falls back to personal when the member key is gone', async () => {
+  it('falls back to personal when the household record is gone', async () => {
     const env = {
       FOODIE_KV: {
         get: async (key: string) =>
-          key.startsWith('hhmember:') ? null : { id: 'u3', household: 'ABC123' },
+          key.startsWith('household:') ? null : { id: 'u3', household: 'ABC123' },
       },
     };
     assert.equal(await inventoryOwner(env as never, 'u3'), 'u3');

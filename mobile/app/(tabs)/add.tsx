@@ -386,7 +386,17 @@ export default function AddItemScreen() {
               scanningLock.current = false;
               opGen.current += 1;
               setLoading(false);
-              setStep(step === 'expiry-cam' ? 'expiry' : 'choose');
+              if (step === 'expiry-cam') {
+                setStep('expiry'); // keep the item + its photo — just leave the camera
+              } else {
+                // Fresh attempt — drop a cancelled scan's leftovers so the next
+                // capture doesn't inherit a stale photo or produce matches.
+                setPhotoUri(undefined);
+                setProduceMatches([]);
+                setColorFp(undefined);
+                setSelectedProduceId(undefined);
+                setStep('choose');
+              }
             }}
           />
         </View>
