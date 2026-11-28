@@ -191,7 +191,7 @@ export default function AddItemScreen() {
     setUnit(m.unit);
     setPlacement(m.entry.defaultPlacement);
     setCustomPlacement('');
-    setExpiryDate(addDaysIso(m.entry.shelfLifeDays));
+    setExpiryDate(formatEuDate(addDaysIso(m.entry.shelfLifeDays)));
     setLookupSource(`produce:${m.reason}`);
   }
 
@@ -298,6 +298,12 @@ export default function AddItemScreen() {
 
   const showCamera = step === 'barcode' || step === 'produce' || step === 'expiry-cam';
 
+  // Review shows DD.MM.YYYY even if the field still holds raw ISO.
+  const expiryIso = expiryDate.trim() ? parseDateInput(expiryDate) : null;
+  const expiryDisplay = expiryIso
+    ? formatEuDate(expiryIso)
+    : expiryDate.trim() || 'no expiry';
+
   return (
     <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
       <Text style={styles.title}>{header}</Text>
@@ -360,6 +366,7 @@ export default function AddItemScreen() {
                 scanningLock.current = true;
                 opGen.current += 1;
                 setLoading(false);
+                setStatusMsg('');
                 setStep('product');
                 setSource('barcode');
               }}
@@ -374,6 +381,7 @@ export default function AddItemScreen() {
                 onPress={() => {
                   opGen.current += 1;
                   setLoading(false);
+                  setStatusMsg('');
                   setStep('expiry');
                 }}
               />
@@ -386,6 +394,7 @@ export default function AddItemScreen() {
               scanningLock.current = false;
               opGen.current += 1;
               setLoading(false);
+              setStatusMsg(''); // the cancelled op's message is stale either way
               if (step === 'expiry-cam') {
                 setStep('expiry'); // keep the item + its photo — just leave the camera
               } else {
@@ -512,7 +521,7 @@ export default function AddItemScreen() {
             {emoji} {name} {brand ? `(${brand})` : ''}
           </Text>
           <Text style={styles.muted}>
-            {quantity} {unit} · {customPlacement.trim() || placementLabel(placement)} · {expiryDate || 'no expiry'}
+            {quantity} {unit} · {customPlacement.trim() || placementLabel(placement)} · {expiryDisplay}
           </Text>
           {!!ean && <Text style={styles.muted}>Barcode {ean}</Text>}
           <Button title="Save item" onPress={() => void save()} loading={loading} />
