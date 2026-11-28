@@ -1,5 +1,5 @@
 import type {
-  Env, User, Credential, ChallengeData, MagicLinkData, Item, Tombstone, UserPrefs, DigestDeliveryStamp,
+  Env, User, Household, Credential, ChallengeData, MagicLinkData, Item, Tombstone, UserPrefs, DigestDeliveryStamp,
 } from '../types.js';
 
 // ── User ─────────────────────────────────────────────────────────────────────
@@ -128,12 +128,33 @@ export async function getAndDeleteMagicLink(
   return body.data ?? null;
 }
 
+// ── Household (shared inventory) ──────────────────────────────────────────────
+
+export const getHousehold = (env: Env, code: string) =>
+  env.FOODIE_KV.get<Household>(`household:${code}`, 'json');
+
+export const putHousehold = (env: Env, h: Household) =>
+  env.FOODIE_KV.put(`household:${h.code}`, JSON.stringify(h));
+
+export async function deleteHousehold(env: Env, code: string): Promise<void> {
+  await env.FOODIE_KV.delete(`household:${code}`);
+  await env.FOODIE_KV.delete(`items:hh:${code}`);
+  await env.FOODIE_KV.delete(`tombstones:hh:${code}`);
+}
+
+/** Inventory owner: household members share `hh:{code}` instead of their userId. */
+export async function inventoryOwner(env: Env, userId: string): Promise<string> {
+  const user = await getUser(env, userId);
+  return user?.household ? `hh:${user.household}` : userId;
+}
+
 // ── Items (legacy KV key `cards:` still read for migration) ───────────────────
 
 export async function getItems(env: Env, userId: string): Promise<Item[] | null> {
-  const modern = await env.FOODIE_KV.get<Item[]>(`items:${userId}`, 'json');
+  const owner = await inventoryOwner(env, userId);
+  const modern = await env.FOODIE_KV.get<Item[]>(`items:${owner}`, 'json');
   if (modern) return modern;
-  return env.FOODIE_KV.get<Item[]>(`cards:${userId}`, 'json');
+  return env.FOODIE_KV.get<Item[]>(`cards:${owner}`, 'json');
 }
 
 const TOMBSTONE_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
@@ -206,13 +227,14 @@ function enqueueWrite(
   });
 }
 
-export function putItems(
+export async function putItems(
   env: Env,
   userId: string,
   items: Item[],
   tombstones?: Tombstone[],
 ): Promise<void> {
-  return enqueueWrite(userId, {
+  const owner = await inventoryOwner(env, userId);
+  return enqueueWrite(owner, {
     env,
     items,
     tombstones,
@@ -327,16 +349,20 @@ export async function deletePushSubscription(
 
 // ── Tombstones ────────────────────────────────────────────────────────────────
 
-export const getTombstones = (env: Env, userId: string) =>
-  env.FOODIE_KV.get<Tombstone[]>(`tombstones:${userId}`, 'json');
+export const getTombstones = async (env: Env, userId: string) =>
+  env.FOODIE_KV.get<Tombstone[]>(
+    `tombstones:${await inventoryOwner(env, userId)}`,
+    'json',
+  );
 
 /** Coalesced like putItems — writes the exact latest list (no KV re-merge). */
-export function putTombstones(
+export async function putTombstones(
   env: Env,
   userId: string,
   tombstones: Tombstone[],
 ): Promise<void> {
-  return enqueueWrite(userId, {
+  const owner = await inventoryOwner(env, userId);
+  return enqueueWrite(owner, {
     env,
     tombstones,
     mergeTombstonesOnFlush: false,

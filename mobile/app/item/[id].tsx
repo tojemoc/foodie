@@ -1,11 +1,21 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { StyleSheet, Text, View } from 'react-native';
-import { Button } from '../../src/components/Button';
+import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Button, SectionTitle } from '../../src/components/Button';
 import { getItems, removeItem, subscribe, touchItem, updateItem } from '../../src/items/store';
 import { pushToRemote } from '../../src/items/sync';
-import { daysUntilExpiry, getExpiryStatus, type Item } from '../../src/items/types';
+import {
+  daysUntilExpiry,
+  formatEuDate,
+  getExpiryStatus,
+  parseDateInput,
+  placementLabel,
+  DEFAULT_PLACEMENTS,
+  type Item,
+} from '../../src/items/types';
 import { colors, spacing } from '../../src/theme/colors';
+
+const defaultPlacementNames = new Set<string>(DEFAULT_PLACEMENTS.map((p) => p.name));
 
 export default function ItemDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -13,6 +23,13 @@ export default function ItemDetailScreen() {
   const [item, setItem] = useState<Item | undefined>(() =>
     getItems().find((c) => c.id === id),
   );
+  const [name, setName] = useState('');
+  const [quantity, setQuantity] = useState('');
+  const [unit, setUnit] = useState('');
+  const [expiryDate, setExpiryDate] = useState('');
+  const [placement, setPlacement] = useState('');
+  const [customPlace, setCustomPlace] = useState('');
+  const [statusMsg, setStatusMsg] = useState('');
 
   useEffect(() => {
     const refresh = () => setItem(getItems().find((c) => c.id === id));
@@ -20,7 +37,24 @@ export default function ItemDetailScreen() {
     return subscribe(refresh);
   }, [id]);
 
+  // Skip the "Item not found" flash during delete-then-back.
+  const deleting = useRef(false);
+  // Seed the form once per item; don't clobber edits on store refreshes.
+  const seededFor = useRef<string | null>(null);
+  useEffect(() => {
+    if (!item || seededFor.current === item.id) return;
+    seededFor.current = item.id;
+    setName(item.productName || item.name);
+    setQuantity(item.quantity ? String(item.quantity) : '');
+    setUnit(item.unit ?? '');
+    setExpiryDate(item.expiryDate ? formatEuDate(item.expiryDate) : '');
+    const place = placementLabel(item.placement);
+    if (defaultPlacementNames.has(place)) setPlacement(place);
+    else if (item.placement) setCustomPlace(place === 'Unplaced' ? '' : place);
+  }, [item]);
+
   if (!item) {
+    if (deleting.current) return <View style={styles.screen} />;
     return (
       <View style={styles.screen}>
         <Text style={styles.muted}>Item not found.</Text>
@@ -32,50 +66,184 @@ export default function ItemDetailScreen() {
   const status = getExpiryStatus(item.expiryDate);
   const days = daysUntilExpiry(item.expiryDate);
 
-  return (
-    <View style={styles.screen}>
-      <Text style={styles.emoji}>{item.emoji || '🍽️'}</Text>
-      <Text style={styles.name}>{item.productName || item.name}</Text>
-      {!!item.brand && <Text style={styles.muted}>{item.brand}</Text>}
-      <Text style={styles.meta}>
-        {[item.placement, item.quantity ? `${item.quantity} ${item.unit ?? ''}`.trim() : null]
-          .filter(Boolean)
-          .join(' · ')}
-      </Text>
-      <Text style={styles.meta}>
-        Expiry: {item.expiryDate ?? '—'} ({status}
-        {days !== null ? `, ${days}d` : ''})
-      </Text>
-      {!!item.number && <Text style={styles.muted}>Barcode {item.number}</Text>}
-      {!!item.lookupSource && <Text style={styles.muted}>Lookup: {item.lookupSource}</Text>}
-      {!!item.notes && <Text style={styles.notes}>{item.notes}</Text>}
+  const save = () => {
+    const exp = expiryDate.trim() ? parseDateInput(expiryDate) : '';
+    if (exp === null) {
+      setStatusMsg('Expiry must be DD.MM.YYYY');
+      return;
+    }
+    const qtyRaw = quantity.trim();
+    const qty = qtyRaw ? Number(qtyRaw) : undefined;
+    if (qty !== undefined && (!Number.isFinite(qty) || qty < 0)) {
+      setStatusMsg('Quantity must be a number ≥ 0');
+      return;
+    }
+    const trimmedName = name.trim();
+    if (!trimmedName) {
+      setStatusMsg('Name cannot be empty');
+      return;
+    }
+    const place = customPlace.trim() || placement || undefined;
+    updateItem(
+      touchItem({
+        ...item,
+        name: trimmedName,
+        productName: trimmedName,
+        quantity: qty,
+        unit: unit.trim() || undefined,
+        expiryDate: exp || undefined,
+        placement: place,
+      }),
+    );
+    void pushToRemote();
+    router.back();
+  };
 
+  const bumpQty = (delta: number) => {
+    const next = (Number(quantity) || 0) + delta;
+    if (next >= 0) setQuantity(String(next));
+  };
+
+  return (
+    <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
+      <Text style={styles.emoji}>{item.emoji || '🍽️'}</Text>
+      <Text style={styles.meta}>
+        {status}
+        {days !== null ? ` · ${days}d` : ''}
+        {item.number ? ` · Barcode ${item.number}` : ''}
+      </Text>
+
+      <SectionTitle>Name</SectionTitle>
+      <TextInput
+        style={styles.input}
+        value={name}
+        onChangeText={setName}
+        placeholder="Item name"
+        placeholderTextColor={colors.textMuted}
+      />
+      {!!item.brand && <Text style={styles.muted}>{item.brand}</Text>}
+
+      <SectionTitle>Quantity</SectionTitle>
+      <View style={styles.qtyRow}>
+        <Pressable style={styles.stepper} onPress={() => bumpQty(-1)} accessibilityLabel="Decrease quantity">
+          <Text style={styles.stepperText}>−</Text>
+        </Pressable>
+        <TextInput
+          style={[styles.input, styles.qtyInput]}
+          value={quantity}
+          onChangeText={setQuantity}
+          placeholder="0"
+          placeholderTextColor={colors.textMuted}
+          keyboardType="decimal-pad"
+        />
+        <Pressable style={styles.stepper} onPress={() => bumpQty(1)} accessibilityLabel="Increase quantity">
+          <Text style={styles.stepperText}>+</Text>
+        </Pressable>
+        <TextInput
+          style={[styles.input, styles.unitInput]}
+          value={unit}
+          onChangeText={setUnit}
+          placeholder="unit"
+          placeholderTextColor={colors.textMuted}
+        />
+      </View>
+
+      <SectionTitle>Expiry</SectionTitle>
+      <TextInput
+        style={styles.input}
+        value={expiryDate}
+        onChangeText={setExpiryDate}
+        placeholder="DD.MM.YYYY"
+        placeholderTextColor={colors.textMuted}
+        keyboardType="numbers-and-punctuation"
+      />
+
+      <SectionTitle>Placement</SectionTitle>
+      <View style={styles.chips}>
+        {DEFAULT_PLACEMENTS.map((p) => (
+          <Pressable
+            key={p.id}
+            onPress={() => {
+              setPlacement(p.name);
+              setCustomPlace('');
+            }}
+            style={[styles.chip, placement === p.name && !customPlace && styles.chipActive]}
+          >
+            <Text style={[styles.chipText, placement === p.name && !customPlace && styles.chipTextActive]}>
+              <Text style={styles.chipEmoji}>{p.emoji}</Text> {p.name}
+            </Text>
+          </Pressable>
+        ))}
+      </View>
+      <TextInput
+        style={styles.input}
+        value={customPlace}
+        onChangeText={setCustomPlace}
+        placeholder="Or a custom place…"
+        placeholderTextColor={colors.textMuted}
+      />
+
+      {!!item.notes && <Text style={styles.notes}>{item.notes}</Text>}
+      {!!statusMsg && <Text style={styles.status}>{statusMsg}</Text>}
+
+      <Button title="Save changes" onPress={save} />
       <Button
         title="Mark used / delete"
         variant="danger"
         onPress={() => {
+          deleting.current = true;
           removeItem(item.id);
           void pushToRemote();
-          router.replace('/');
+          router.back();
         }}
       />
-      <Button
-        title="Bump updated time"
-        variant="ghost"
-        onPress={() => {
-          updateItem(touchItem(item));
-          void pushToRemote();
-        }}
-      />
-    </View>
+      <Button title="Back" variant="ghost" onPress={() => router.back()} />
+    </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: colors.bg, padding: spacing.lg, gap: spacing.sm },
+  screen: { flex: 1, backgroundColor: colors.bg },
+  content: { padding: spacing.lg, gap: spacing.sm, paddingBottom: 48 },
   emoji: { fontSize: 48 },
-  name: { color: colors.text, fontSize: 24, fontWeight: '800' },
-  meta: { color: colors.text, fontSize: 15 },
+  meta: { color: colors.textMuted, fontSize: 14 },
   muted: { color: colors.textMuted },
-  notes: { color: colors.textMuted, marginVertical: spacing.md },
+  notes: { color: colors.textMuted, marginVertical: spacing.sm },
+  status: { color: colors.warning },
+  input: {
+    backgroundColor: colors.bgElevated,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: 12,
+    color: colors.text,
+    paddingHorizontal: spacing.md,
+    paddingVertical: 12,
+  },
+  qtyRow: { flexDirection: 'row', gap: spacing.sm, alignItems: 'center' },
+  stepper: {
+    width: 44,
+    height: 44,
+    borderRadius: 12,
+    backgroundColor: colors.bgElevated,
+    borderWidth: 1,
+    borderColor: colors.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  stepperText: { color: colors.text, fontSize: 22, fontWeight: '700' },
+  qtyInput: { flex: 1, textAlign: 'center' },
+  unitInput: { flex: 1 },
+  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
+  chip: {
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 999,
+    backgroundColor: colors.bgSoft,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  chipActive: { backgroundColor: colors.accentDim, borderColor: colors.accent },
+  chipText: { color: colors.textMuted, fontWeight: '600', fontSize: 13 },
+  chipEmoji: { fontWeight: '400' },
+  chipTextActive: { color: colors.text },
 });

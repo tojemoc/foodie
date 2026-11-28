@@ -1,11 +1,21 @@
 import * as DocumentPicker from 'expo-document-picker';
 import * as FileSystem from 'expo-file-system/legacy';
 import { useCallback, useEffect, useState } from 'react';
-import { Alert, Linking, StyleSheet, Text, View } from 'react-native';
+import { Alert, Linking, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { Button, SectionTitle } from '../../src/components/Button';
+import { SyncBadge } from '../../src/components/SyncBadge';
 import { useSession } from '../../src/auth/session';
-import { API_BASE, fetchPrefs, updatePrefs } from '../../src/api/client';
+import {
+  API_BASE,
+  createHousehold,
+  fetchHousehold,
+  fetchPrefs,
+  joinHousehold,
+  leaveHousehold,
+  updatePrefs,
+  type HouseholdInfo,
+} from '../../src/api/client';
 import { syncOnOpen, pushToRemote } from '../../src/items/sync';
 import { addItem, getItems, makeItem } from '../../src/items/store';
 import { csvImportDedupeKey, parseInventoryCsv } from '../../src/items/csvImport';
@@ -36,16 +46,21 @@ export default function SettingsScreen() {
   const [emailOn, setEmailOn] = useState(false);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState('');
+  const [household, setHousehold] = useState<HouseholdInfo | null>(null);
+  const [joinCode, setJoinCode] = useState('');
 
   const refresh = useCallback(async () => {
     await refreshDailyExpiryDigest();
     setPushOn(await isDailyExpiryDigestScheduled());
     if (!session) {
       setEmailOn(false);
+      setHousehold(null);
       return;
     }
     const prefs = await fetchPrefs();
     if (!prefs.error) setEmailOn(!!prefs.emailDigest);
+    const hh = await fetchHousehold();
+    if (!hh.error) setHousehold(hh.household ?? null);
   }, [session]);
 
   useEffect(() => {
@@ -102,6 +117,51 @@ export default function SettingsScreen() {
         ? `Email recap on — ~8:00 ${deviceTimezone()}, items expiring within 7 days.`
         : 'Email recap turned off.',
     );
+  }
+
+  async function onCreateHousehold() {
+    setBusy(true);
+    setStatus('');
+    const res = await createHousehold();
+    setBusy(false);
+    if (res.error || !res.household) {
+      setStatus(res.error ?? 'Could not create household');
+      return;
+    }
+    setHousehold(res.household);
+    void syncOnOpen();
+    setStatus(`Household created — share code ${res.household.code} so others can join.`);
+  }
+
+  async function onJoinHousehold() {
+    const code = joinCode.trim().toUpperCase();
+    if (!code) return;
+    setBusy(true);
+    setStatus('');
+    const res = await joinHousehold(code);
+    setBusy(false);
+    if (res.error) {
+      setStatus(res.error);
+      return;
+    }
+    setJoinCode('');
+    await refresh();
+    void syncOnOpen();
+    setStatus(`Joined household ${code} — inventory is now shared.`);
+  }
+
+  async function onLeaveHousehold() {
+    setBusy(true);
+    setStatus('');
+    const res = await leaveHousehold();
+    setBusy(false);
+    if (res.error) {
+      setStatus(res.error);
+      return;
+    }
+    setHousehold(null);
+    void syncOnOpen();
+    setStatus('Left household — back to your personal inventory.');
   }
 
   async function onImportCsv() {
@@ -188,7 +248,10 @@ export default function SettingsScreen() {
       <SectionTitle>Account</SectionTitle>
       {session ? (
         <>
-          <Text style={styles.body}>Signed in as {session.username}</Text>
+          <View style={styles.syncRow}>
+            <Text style={styles.body}>Signed in as {session.username}</Text>
+            <SyncBadge />
+          </View>
           <Button title="Sync now" onPress={() => void syncOnOpen()} />
           <Button title="Sign out" variant="danger" onPress={() => void signOut()} />
         </>
@@ -198,6 +261,54 @@ export default function SettingsScreen() {
             Working offline. Sign in with a magic link to sync via the Foodie Worker.
           </Text>
           <Button title="Sign in" onPress={() => router.push('/auth')} />
+        </>
+      )}
+
+      {session && (
+        <>
+          <SectionTitle>Household</SectionTitle>
+          <Text style={styles.muted}>
+            Members share one inventory. Joining merges your items into the shared
+            list; leaving keeps a copy of what you could see.
+          </Text>
+          {household ? (
+            <>
+              <Text style={styles.body}>
+                Code {household.code} · {household.members.map((m) => m.username).join(', ')}
+              </Text>
+              <Button
+                title="Leave household"
+                variant="secondary"
+                loading={busy}
+                onPress={() => void onLeaveHousehold()}
+              />
+            </>
+          ) : (
+            <>
+              <Button
+                title="Create household"
+                variant="secondary"
+                loading={busy}
+                onPress={() => void onCreateHousehold()}
+              />
+              <View style={styles.joinRow}>
+                <TextInput
+                  style={[styles.input, styles.joinInput]}
+                  value={joinCode}
+                  onChangeText={setJoinCode}
+                  placeholder="Join code"
+                  placeholderTextColor={colors.textMuted}
+                  autoCapitalize="characters"
+                />
+                <Button
+                  title="Join"
+                  variant="secondary"
+                  loading={busy}
+                  onPress={() => void onJoinHousehold()}
+                />
+              </View>
+            </>
+          )}
         </>
       )}
 
@@ -257,7 +368,24 @@ export default function SettingsScreen() {
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.bg, padding: spacing.md, gap: spacing.sm },
   body: { color: colors.text, lineHeight: 22 },
+  syncRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: spacing.sm,
+  },
   muted: { color: colors.textMuted, lineHeight: 20 },
+  input: {
+    backgroundColor: colors.bgElevated,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: 12,
+    color: colors.text,
+    paddingHorizontal: spacing.md,
+    paddingVertical: 12,
+  },
+  joinRow: { flexDirection: 'row', gap: spacing.sm, alignItems: 'center' },
+  joinInput: { flex: 1 },
   status: { color: colors.fresh, lineHeight: 20 },
   mono: {
     color: colors.accent,

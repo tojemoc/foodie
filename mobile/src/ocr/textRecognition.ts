@@ -6,7 +6,9 @@ export interface OcrResult {
   text: string;
   dates: DateExtractionResult[];
   bestDate?: string;
-  engine: string;
+  /** unlinked = native module absent · ocr-error = module present but threw ·
+   *  on-device = ran · none = produced no text · text-only = manual paste path */
+  engine: 'unlinked' | 'ocr-error' | 'on-device' | 'none' | 'text-only';
 }
 
 type Recognizer = (uri: string) => Promise<string>;
@@ -25,13 +27,22 @@ export async function recognizeTextFromImageUri(uri: string): Promise<OcrResult>
   );
 
   const recognize = await resolveRecognizer();
-  const text = recognize ? await recognize(prepared.uri) : '';
+  if (!recognize) {
+    return { text: '', dates: [], engine: 'unlinked' };
+  }
+  let text = '';
+  let engine: OcrResult['engine'] = 'on-device';
+  try {
+    text = await recognize(prepared.uri);
+  } catch {
+    engine = 'ocr-error';
+  }
   const dates = extractDates(text);
   return {
     text,
     dates,
     bestDate: bestExpiryDate(text),
-    engine: text ? 'on-device' : 'none',
+    engine: text ? 'on-device' : engine === 'ocr-error' ? 'ocr-error' : 'none',
   };
 }
 

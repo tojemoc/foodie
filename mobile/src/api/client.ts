@@ -85,6 +85,24 @@ export const fetchPrefs = () =>
 export const updatePrefs = (body: { emailDigest?: boolean; timezone?: string }) =>
   request<UserPrefs>('/prefs', 'PUT', body);
 
+export interface HouseholdInfo {
+  code: string;
+  createdBy: string;
+  members: { id: string; username: string; email: string }[];
+}
+
+export const fetchHousehold = () =>
+  request<{ household: HouseholdInfo | null }>('/household', 'GET');
+
+export const createHousehold = () =>
+  request<{ household: HouseholdInfo }>('/household/create', 'POST');
+
+export const joinHousehold = (code: string) =>
+  request<{ household: { code: string; createdBy: string } }>('/household/join', 'POST', { code });
+
+export const leaveHousehold = () =>
+  request<{ ok: boolean }>('/household/leave', 'POST');
+
 export const fetchItems = () =>
   request<{ items: Item[]; tombstones: Tombstone[] }>('/items', 'GET');
 

@@ -2,38 +2,53 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   FlatList,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
   View,
 } from 'react-native';
-import { Link, useRouter } from 'expo-router';
+import { Link, useLocalSearchParams, useRouter } from 'expo-router';
 import { ItemCard } from '../../src/components/ItemCard';
+import { SyncBadge } from '../../src/components/SyncBadge';
 import { getItems, subscribe } from '../../src/items/store';
-import { onSyncStatus } from '../../src/items/sync';
-import type { Item, SyncStatus } from '../../src/items/types';
-import { getExpiryStatus } from '../../src/items/types';
+import type { Item } from '../../src/items/types';
+import { DEFAULT_PLACEMENTS, getExpiryStatus, placementLabel } from '../../src/items/types';
 import { useSession } from '../../src/auth/session';
 import { colors, spacing } from '../../src/theme/colors';
 
 type Filter = 'all' | 'expiring' | 'expired';
 
+const defaultPlaceOrder = new Map<string, number>(
+  DEFAULT_PLACEMENTS.map((p, i) => [p.name, i]),
+);
+
 export default function InventoryScreen() {
   const router = useRouter();
   const { session, ready } = useSession();
+  const params = useLocalSearchParams<{ placement?: string }>();
   const [items, setItemsState] = useState<Item[]>(getItems());
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<Filter>('all');
-  const [syncLabel, setSyncLabel] = useState('Local');
+  const [place, setPlace] = useState('all');
 
   useEffect(() => subscribe(() => setItemsState(getItems())), []);
-  useEffect(
-    () =>
-      onSyncStatus((_s: SyncStatus, message?: string) => {
-        if (message) setSyncLabel(message);
-      }),
-    [],
-  );
+  useEffect(() => {
+    if (params.placement) setPlace(params.placement);
+  }, [params.placement]);
+
+  // Chip order: defaults first, then any custom placements found in items.
+  const places = useMemo(() => {
+    const seen = new Set(items.map((c) => placementLabel(c.placement)));
+    return Array.from(seen).sort(
+      (a, b) => (defaultPlaceOrder.get(a) ?? 999) - (defaultPlaceOrder.get(b) ?? 999) || a.localeCompare(b),
+    );
+  }, [items]);
+
+  // Selected place vanished (all its items removed) → back to "all".
+  useEffect(() => {
+    if (items.length && place !== 'all' && !places.includes(place)) setPlace('all');
+  }, [items.length, places, place]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -43,6 +58,7 @@ export default function InventoryScreen() {
         if (filter === 'expired') return getExpiryStatus(c.expiryDate) === 'expired';
         return true;
       })
+      .filter((c) => place === 'all' || placementLabel(c.placement) === place)
       .filter((c) => {
         if (!q) return true;
         return [c.name, c.productName, c.brand, c.placement, c.notes]
@@ -54,7 +70,7 @@ export default function InventoryScreen() {
         const be = b.expiryDate ?? '9999';
         return ae.localeCompare(be);
       });
-  }, [items, query, filter]);
+  }, [items, query, filter, place]);
 
   const onPressItem = useCallback(
     (id: string) => {
@@ -74,7 +90,7 @@ export default function InventoryScreen() {
   return (
     <View style={styles.screen}>
       <View style={styles.topRow}>
-        <Text style={styles.sync}>{syncLabel}</Text>
+        <SyncBadge />
         {!session ? (
           <Link href="/auth" asChild>
             <Pressable>
@@ -107,6 +123,25 @@ export default function InventoryScreen() {
           </Pressable>
         ))}
       </View>
+
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        style={styles.placeRow}
+        contentContainerStyle={styles.placeRowContent}
+      >
+        {['all', ...places].map((p) => (
+          <Pressable
+            key={p}
+            onPress={() => setPlace(p)}
+            style={[styles.chip, place === p && styles.chipActive]}
+          >
+            <Text style={[styles.chipText, place === p && styles.chipTextActive]}>
+              {p === 'all' ? 'All places' : p}
+            </Text>
+          </Pressable>
+        ))}
+      </ScrollView>
 
       <FlatList
         data={filtered}
@@ -142,7 +177,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingVertical: spacing.sm,
   },
-  sync: { color: colors.textMuted, fontSize: 12 },
   link: { color: colors.accent, fontWeight: '700' },
   muted: { color: colors.textMuted },
   search: {
@@ -155,7 +189,9 @@ const styles = StyleSheet.create({
     paddingVertical: 12,
     marginBottom: spacing.sm,
   },
-  filters: { flexDirection: 'row', gap: spacing.sm, marginBottom: spacing.md },
+  filters: { flexDirection: 'row', gap: spacing.sm, marginBottom: spacing.sm },
+  placeRow: { flexGrow: 0, marginBottom: spacing.md },
+  placeRowContent: { gap: spacing.sm, paddingRight: spacing.md },
   chip: {
     paddingHorizontal: 14,
     paddingVertical: 8,

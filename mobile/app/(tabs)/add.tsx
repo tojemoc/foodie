@@ -14,7 +14,7 @@ import { useRouter } from 'expo-router';
 import { Button, SectionTitle } from '../../src/components/Button';
 import { addItem, makeItem } from '../../src/items/store';
 import { pushToRemote } from '../../src/items/sync';
-import { DEFAULT_PLACEMENTS } from '../../src/items/types';
+import { DEFAULT_PLACEMENTS, formatEuDate, parseDateInput, placementLabel } from '../../src/items/types';
 import { datesFromOcrText, recognizeTextFromImageUri } from '../../src/ocr/textRecognition';
 import type { DateExtractionResult } from '../../src/ocr/dateExtraction';
 import { lookupBarcode, rememberProduct } from '../../src/products/lookup';
@@ -55,6 +55,7 @@ export default function AddItemScreen() {
   const [dateCandidates, setDateCandidates] = useState<DateExtractionResult[]>([]);
   const [ocrRaw, setOcrRaw] = useState('');
   const [placement, setPlacement] = useState('fridge');
+  const [customPlacement, setCustomPlacement] = useState('');
   const [produceMatches, setProduceMatches] = useState<ProduceMatch[]>([]);
   const [photoUri, setPhotoUri] = useState<string | undefined>();
   const [colorFp, setColorFp] = useState<string | undefined>();
@@ -76,6 +77,7 @@ export default function AddItemScreen() {
     setDateCandidates([]);
     setOcrRaw('');
     setPlacement('fridge');
+    setCustomPlacement('');
     setProduceMatches([]);
     setPhotoUri(undefined);
     setColorFp(undefined);
@@ -173,6 +175,7 @@ export default function AddItemScreen() {
     setQuantity(String(m.quantity));
     setUnit(m.unit);
     setPlacement(m.entry.defaultPlacement);
+    setCustomPlacement('');
     setExpiryDate(addDaysIso(m.entry.shelfLifeDays));
     setLookupSource(`produce:${m.reason}`);
   }
@@ -188,13 +191,17 @@ export default function AddItemScreen() {
       setOcrRaw(ocr.text);
       setDateCandidates(ocr.dates);
       if (ocr.bestDate) {
-        setExpiryDate(ocr.bestDate);
+        setExpiryDate(formatEuDate(ocr.bestDate));
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
         setStatusMsg('');
-      } else if (!ocr.text) {
+      } else if (ocr.engine === 'unlinked') {
         setStatusMsg(
           'On-device OCR not linked in this build. Paste label text or type the date.',
         );
+      } else if (ocr.engine === 'ocr-error') {
+        setStatusMsg('OCR failed on this device — paste label text or type the date.');
+      } else if (!ocr.text) {
+        setStatusMsg('No text found — retake closer/sharper, or type the date.');
       } else {
         setStatusMsg('No confident date found — pick a candidate or type one.');
       }
@@ -209,8 +216,15 @@ export default function AddItemScreen() {
 
   const save = useCallback(async () => {
     if (!name.trim()) return;
+    const expiry = expiryDate.trim() ? parseDateInput(expiryDate) : undefined;
+    if (expiryDate.trim() && !expiry) {
+      setStatusMsg('Expiry must be DD.MM.YYYY');
+      setStep('expiry');
+      return;
+    }
     const qty = Number(quantity) || 1;
-    const place = DEFAULT_PLACEMENTS.find((p) => p.id === placement);
+    const custom = customPlacement.trim();
+    const place = custom ? undefined : DEFAULT_PLACEMENTS.find((p) => p.id === placement);
     const item = makeItem({
       name: name.trim(),
       productName: name.trim(),
@@ -219,8 +233,8 @@ export default function AddItemScreen() {
       format: ean ? 'EAN' : 'NONE',
       category,
       notes: ocrRaw ? `OCR: ${ocrRaw.slice(0, 200)}` : '',
-      expiryDate: expiryDate || undefined,
-      placement: place?.name ?? placement,
+      expiryDate: expiry ?? undefined,
+      placement: custom || place?.name || placement,
       color: place?.color ?? colors.accent,
       emoji,
       quantity: qty,
@@ -246,7 +260,7 @@ export default function AddItemScreen() {
   }, [
     name, brand, ean, category, ocrRaw, expiryDate, placement, emoji,
     quantity, unit, photoUri, source, lookupSource, colorFp, selectedProduceId,
-    reset, router,
+    customPlacement, reset, router,
   ]);
 
   const header = useMemo(() => {
@@ -336,6 +350,14 @@ export default function AddItemScreen() {
               <Button title="Type date instead" variant="ghost" onPress={() => setStep('expiry')} />
             </>
           )}
+          <Button
+            title="Back"
+            variant="ghost"
+            onPress={() => {
+              scanningLock.current = false;
+              setStep(step === 'expiry-cam' ? 'expiry' : 'choose');
+            }}
+          />
         </View>
       )}
 
@@ -348,7 +370,8 @@ export default function AddItemScreen() {
               {produceMatches.slice(0, 4).map((m) => (
                 <Button
                   key={m.entry.id}
-                  title={`${m.entry.emoji} ${m.entry.name} · qty ${m.quantity} (${Math.round(m.confidence * 100)}%)`}
+                  emoji={m.entry.emoji}
+                  title={`${m.entry.name} · qty ${m.quantity} (${Math.round(m.confidence * 100)}%)`}
                   variant={selectedProduceId === m.entry.id ? 'primary' : 'secondary'}
                   onPress={() => applyProduceMatch(m)}
                 />
@@ -384,15 +407,15 @@ export default function AddItemScreen() {
               {dateCandidates.slice(0, 5).map((d) => (
                 <Button
                   key={`${d.date}-${d.pattern}`}
-                  title={`${d.date} · ${d.pattern} (${Math.round(d.confidence * 100)}%)`}
-                  variant={expiryDate === d.date ? 'primary' : 'secondary'}
-                  onPress={() => setExpiryDate(d.date)}
+                  title={`${formatEuDate(d.date)} · ${d.pattern} (${Math.round(d.confidence * 100)}%)`}
+                  variant={expiryDate === formatEuDate(d.date) ? 'primary' : 'secondary'}
+                  onPress={() => setExpiryDate(formatEuDate(d.date))}
                 />
               ))}
             </>
           )}
           <SectionTitle>Or type / paste</SectionTitle>
-          <TextInput style={styles.input} value={expiryDate} onChangeText={setExpiryDate} placeholder="YYYY-MM-DD" placeholderTextColor={colors.textMuted} />
+          <TextInput style={styles.input} value={expiryDate} onChangeText={setExpiryDate} placeholder="DD.MM.YYYY" placeholderTextColor={colors.textMuted} />
           <TextInput
             style={[styles.input, styles.multiline]}
             value={ocrRaw}
@@ -400,7 +423,7 @@ export default function AddItemScreen() {
               setOcrRaw(t);
               const parsed = datesFromOcrText(t);
               setDateCandidates(parsed.dates);
-              if (parsed.bestDate) setExpiryDate(parsed.bestDate);
+              if (parsed.bestDate) setExpiryDate(formatEuDate(parsed.bestDate));
             }}
             placeholder="Paste OCR / label text to extract dates"
             placeholderTextColor={colors.textMuted}
@@ -417,11 +440,25 @@ export default function AddItemScreen() {
           {DEFAULT_PLACEMENTS.map((p) => (
             <Button
               key={p.id}
-              title={`${p.emoji} ${p.name}`}
+              emoji={p.emoji}
+              title={p.name}
               variant={placement === p.id ? 'primary' : 'secondary'}
-              onPress={() => setPlacement(p.id)}
+              onPress={() => {
+                setPlacement(p.id);
+                setCustomPlacement('');
+              }}
             />
           ))}
+          <TextInput
+            style={styles.input}
+            value={customPlacement}
+            onChangeText={(t) => {
+              setCustomPlacement(t);
+              if (t.trim()) setPlacement('');
+            }}
+            placeholder="Or a custom place (e.g. Cellar)"
+            placeholderTextColor={colors.textMuted}
+          />
           <Button title="Review" onPress={() => setStep('review')} />
           <Button title="Back" variant="ghost" onPress={() => setStep('expiry')} />
         </View>
@@ -433,7 +470,7 @@ export default function AddItemScreen() {
             {emoji} {name} {brand ? `(${brand})` : ''}
           </Text>
           <Text style={styles.muted}>
-            {quantity} {unit} · {placement} · {expiryDate || 'no expiry'}
+            {quantity} {unit} · {customPlacement.trim() || placementLabel(placement)} · {expiryDate || 'no expiry'}
           </Text>
           {!!ean && <Text style={styles.muted}>Barcode {ean}</Text>}
           <Button title="Save item" onPress={() => void save()} loading={loading} />
