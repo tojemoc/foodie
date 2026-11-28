@@ -5,6 +5,7 @@ import {
   copyInventory,
   deleteHousehold,
   deleteHouseholdMember,
+  drainInventoryWrites,
   getHousehold,
   getUser,
   listHouseholdMemberIds,
@@ -87,6 +88,10 @@ export async function createHousehold(request: Request, env: Env): Promise<Respo
   await putHouseholdMember(env, h.code, user.id);
   user.household = h.code;
   await putUser(env, user);
+  // Writes enqueued under the personal namespace before the switch may land
+  // after the first copy — drain them, then copy again so none are stranded.
+  await drainInventoryWrites(user.id);
+  await copyInventory(env, user.id, `hh:${h.code}`);
   return jsonResponse({ household: { code: h.code, createdBy: h.createdBy, members: [
     { id: user.id, username: user.username, email: user.email },
   ] } }, 200, env);
@@ -114,6 +119,10 @@ export async function joinHousehold(request: Request, env: Env): Promise<Respons
   if (user.household !== code) {
     user.household = code;
     await putUser(env, user);
+    // Drain writes bound to the personal namespace, then re-copy so nothing
+    // acknowledged pre-switch is left behind in the personal inventory.
+    await drainInventoryWrites(user.id);
+    await copyInventory(env, user.id, `hh:${code}`);
   }
   return jsonResponse({ household: { code: h.code, createdBy: h.createdBy } }, 200, env);
 }
@@ -128,6 +137,8 @@ export async function leaveHousehold(request: Request, env: Env): Promise<Respon
   if (h) {
     // Snapshot the shared inventory into the personal namespace FIRST — before
     // membership removal and before deleteHousehold can erase the shared copy.
+    // Drain queued hh-bound writes so the snapshot includes them.
+    await drainInventoryWrites(`hh:${code}`);
     await copyInventory(env, `hh:${code}`, user.id);
     await deleteHouseholdMember(env, code, user.id);
     if ((await listHouseholdMemberIds(env, code)).length === 0) {

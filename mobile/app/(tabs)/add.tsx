@@ -121,8 +121,11 @@ export default function AddItemScreen() {
         }
         setStep('product');
       } finally {
-        setLoading(false);
-        setStatusMsg('');
+        // A stale op must not clear the busy state of a newer one.
+        if (gen === opGen.current) {
+          setLoading(false);
+          setStatusMsg('');
+        }
       }
     },
     [step],
@@ -173,7 +176,7 @@ export default function AddItemScreen() {
         setStep('product');
       }
     } finally {
-      setLoading(false);
+      if (gen === opGen.current) setLoading(false);
     }
   }, []);
 
@@ -225,7 +228,7 @@ export default function AddItemScreen() {
         setStep('expiry');
       }
     } finally {
-      setLoading(false);
+      if (gen === opGen.current) setLoading(false);
     }
   }, []);
 
@@ -354,6 +357,8 @@ export default function AddItemScreen() {
               variant="ghost"
               onPress={() => {
                 scanningLock.current = true;
+                opGen.current += 1;
+                setLoading(false);
                 setStep('product');
                 setSource('barcode');
               }}
@@ -367,6 +372,7 @@ export default function AddItemScreen() {
                 variant="ghost"
                 onPress={() => {
                   opGen.current += 1;
+                  setLoading(false);
                   setStep('expiry');
                 }}
               />
@@ -378,6 +384,7 @@ export default function AddItemScreen() {
             onPress={() => {
               scanningLock.current = false;
               opGen.current += 1;
+              setLoading(false);
               setStep(step === 'expiry-cam' ? 'expiry' : 'choose');
             }}
           />

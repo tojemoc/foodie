@@ -108,10 +108,17 @@ export default function ItemDetailScreen() {
       patch.productName = trimmedName;
     }
     if (!s || quantity !== s.quantity) patch.quantity = qty;
-    if (!s || unit.trim() !== s.unit) patch.unit = unit.trim() || undefined;
+    if (!s || unit.trim() !== s.unit.trim()) patch.unit = unit.trim() || undefined;
     if (!s || exp !== s.expiry) patch.expiryDate = exp || undefined;
     if (!s || place !== s.place) patch.placement = place || undefined;
-    updateItem(touchItem({ ...item, ...patch }));
+    if (!Object.keys(patch).length) {
+      router.back(); // nothing changed — don't touch updatedAt or push
+      return;
+    }
+    // Merge onto the freshest stored item so untouched fields can't clobber a
+    // value that arrived after the form was seeded.
+    const latest = getItems().find((c) => c.id === item.id) ?? item;
+    updateItem(touchItem({ ...latest, ...patch }));
     void pushToRemote();
     router.back();
   };

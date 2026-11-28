@@ -53,7 +53,11 @@ export default function SettingsScreen() {
   const hhGen = useRef(0);
 
   const refresh = useCallback(async () => {
+    // Bump first so a session change (incl. sign-out) starts a new generation
+    // and any still-in-flight refresh/mutation result is dropped as stale.
+    const gen = ++hhGen.current;
     await refreshDailyExpiryDigest();
+    if (gen !== hhGen.current) return;
     setPushOn(await isDailyExpiryDigestScheduled());
     if (!session) {
       setEmailOn(false);
@@ -61,8 +65,8 @@ export default function SettingsScreen() {
       return;
     }
     const prefs = await fetchPrefs();
+    if (gen !== hhGen.current) return;
     if (!prefs.error) setEmailOn(!!prefs.emailDigest);
-    const gen = ++hhGen.current;
     const hh = await fetchHousehold();
     if (!hh.error && gen === hhGen.current) setHousehold(hh.household ?? null);
   }, [session]);

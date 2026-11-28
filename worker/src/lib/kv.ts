@@ -183,9 +183,14 @@ export async function copyInventory(
   toOwner: string,
 ): Promise<void> {
   if (fromOwner === toOwner) return;
+  // `items:` preferred, legacy `cards:` fallback — same rule as getItems.
+  const readItems = (owner: string) =>
+    env.FOODIE_KV.get<Item[]>(`items:${owner}`, 'json').then(
+      (modern) => modern ?? env.FOODIE_KV.get<Item[]>(`cards:${owner}`, 'json'),
+    );
   const [fromItems, toItems, fromTomb, toTomb] = await Promise.all([
-    env.FOODIE_KV.get<Item[]>(`items:${fromOwner}`, 'json'),
-    env.FOODIE_KV.get<Item[]>(`items:${toOwner}`, 'json'),
+    readItems(fromOwner),
+    readItems(toOwner),
     env.FOODIE_KV.get<Tombstone[]>(`tombstones:${fromOwner}`, 'json'),
     env.FOODIE_KV.get<Tombstone[]>(`tombstones:${toOwner}`, 'json'),
   ]);
@@ -230,7 +235,17 @@ export function mergeItemsByVersion(a: Item[], b: Item[]): Item[] {
   for (const item of a) map.set(item.id, item);
   for (const item of b) {
     const ex = map.get(item.id);
-    if (!ex || item.updatedAt >= ex.updatedAt) map.set(item.id, item);
+    if (!ex) {
+      map.set(item.id, item);
+      continue;
+    }
+    // Compare instants, not strings — offsets/precision differ across writers.
+    // Incoming still wins ties; an unparsable incoming never beats a valid one.
+    const tIn = Date.parse(item.updatedAt);
+    const tEx = Date.parse(ex.updatedAt);
+    if (Number.isNaN(tEx) || (!Number.isNaN(tIn) && tIn >= tEx)) {
+      map.set(item.id, item);
+    }
   }
   return Array.from(map.values());
 }
@@ -304,6 +319,19 @@ export async function putItems(
   });
 }
 
+/**
+ * Wait until every queued/in-flight inventory write for `owner` has landed.
+ * Used around household owner switches so a write bound to the old namespace
+ * can be captured by a follow-up copyInventory instead of being stranded.
+ * shortcut: per-isolate only — a write racing in from another isolate can
+ * still land late; the household flows re-copy after the switch to catch it.
+ */
+export async function drainInventoryWrites(owner: string): Promise<void> {
+  while (pendingWrites.has(owner) || flushing.has(owner)) {
+    await new Promise((r) => setTimeout(r, 10));
+  }
+}
+
 async function flushInventoryWrites(userId: string): Promise<void> {
   if (flushing.has(userId)) return;
   flushing.add(userId);
@@ -331,7 +359,9 @@ async function flushInventoryWrites(userId: string): Promise<void> {
           // Server-side reconciliation: a stale POST must not drop items another
           // device added concurrently. Union by id, newer updatedAt wins.
           const stored =
-            (await batch.env.FOODIE_KV.get<Item[]>(`items:${userId}`, 'json')) ?? [];
+            ((await batch.env.FOODIE_KV.get<Item[]>(`items:${userId}`, 'json')) ??
+              (await batch.env.FOODIE_KV.get<Item[]>(`cards:${userId}`, 'json'))) ??
+            [];
           const tombstones =
             mergedTombstones ??
             (await batch.env.FOODIE_KV.get<Tombstone[]>(`tombstones:${userId}`, 'json')) ??

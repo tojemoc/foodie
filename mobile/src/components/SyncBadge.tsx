@@ -17,8 +17,13 @@ export function SyncBadge() {
   const [sync, setSync] = useState(getSyncStatus);
   const { status, message: label } = sync;
 
-  // Module state is updated before listeners fire — re-read it for a consistent pair.
-  useEffect(() => onSyncStatus(() => setSync(getSyncStatus())), []);
+  // Module state is updated before listeners fire — re-read it for a consistent
+  // pair. Subscribe first, then re-read once to close the mount→subscribe gap.
+  useEffect(() => {
+    const unsub = onSyncStatus(() => setSync(getSyncStatus()));
+    setSync(getSyncStatus());
+    return unsub;
+  }, []);
 
   return (
     <View style={styles.badge} accessibilityRole="text" accessibilityLabel={`Sync: ${label}`}>
