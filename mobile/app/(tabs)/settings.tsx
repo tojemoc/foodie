@@ -51,14 +51,19 @@ export default function SettingsScreen() {
   /** Bumped on every household mutation and refresh — a stale in-flight
    *  /household response is dropped instead of overwriting newer state. */
   const hhGen = useRef(0);
+  /** Live session identity — mutation completions check it so a result from a
+   *  prior session (e.g. sign-out mid-call) can't write into the new one. */
+  const sessionRef = useRef(session);
+  sessionRef.current = session;
 
   const refresh = useCallback(async () => {
     // Bump first so a session change (incl. sign-out) starts a new generation
     // and any still-in-flight refresh/mutation result is dropped as stale.
     const gen = ++hhGen.current;
     await refreshDailyExpiryDigest();
+    const scheduled = await isDailyExpiryDigestScheduled();
     if (gen !== hhGen.current) return;
-    setPushOn(await isDailyExpiryDigestScheduled());
+    setPushOn(scheduled);
     if (!session) {
       setEmailOn(false);
       setHousehold(null);
@@ -128,10 +133,12 @@ export default function SettingsScreen() {
   }
 
   async function onCreateHousehold() {
+    const sess = sessionRef.current;
     setBusy(true);
     setStatus('');
     const res = await createHousehold();
     setBusy(false);
+    if (sessionRef.current !== sess) return; // session changed mid-call — drop
     if (res.error || !res.household) {
       setStatus(res.error ?? 'Could not create household');
       return;
@@ -145,10 +152,12 @@ export default function SettingsScreen() {
   async function onJoinHousehold() {
     const code = joinCode.trim().toUpperCase();
     if (!code) return;
+    const sess = sessionRef.current;
     setBusy(true);
     setStatus('');
     const res = await joinHousehold(code);
     setBusy(false);
+    if (sessionRef.current !== sess) return; // session changed mid-call — drop
     if (res.error) {
       setStatus(res.error);
       return;
@@ -156,15 +165,18 @@ export default function SettingsScreen() {
     setJoinCode('');
     hhGen.current += 1;
     await refresh();
+    if (sessionRef.current !== sess) return; // recheck after the awaited refresh
     void syncOnOpen();
     setStatus(`Joined household ${code} — inventory is now shared.`);
   }
 
   async function onLeaveHousehold() {
+    const sess = sessionRef.current;
     setBusy(true);
     setStatus('');
     const res = await leaveHousehold();
     setBusy(false);
+    if (sessionRef.current !== sess) return; // session changed mid-call — drop
     if (res.error) {
       setStatus(res.error);
       return;

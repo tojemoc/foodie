@@ -169,7 +169,12 @@ export async function deleteHousehold(env: Env, code: string): Promise<void> {
 /** Inventory owner: household members share `hh:{code}` instead of their userId. */
 export async function inventoryOwner(env: Env, userId: string): Promise<string> {
   const user = await getUser(env, userId);
-  return user?.household ? `hh:${user.household}` : userId;
+  if (!user?.household) return userId;
+  // The member key is authoritative — a stale user.household (e.g. a leave that
+  // deleted membership but failed before putUser) must not keep routing
+  // reads/writes into a household the user is no longer part of.
+  const member = await env.FOODIE_KV.get(`hhmember:${user.household}:${userId}`);
+  return member ? `hh:${user.household}` : userId;
 }
 
 /**

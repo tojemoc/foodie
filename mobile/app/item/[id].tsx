@@ -103,7 +103,7 @@ export default function ItemDetailScreen() {
     const s = seeded.current;
     const place = customPlace.trim() || placement;
     const patch: Partial<Item> = {};
-    if (!s || trimmedName !== s.name) {
+    if (!s || trimmedName !== s.name.trim()) {
       patch.name = trimmedName;
       patch.productName = trimmedName;
     }

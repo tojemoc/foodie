@@ -140,7 +140,16 @@ export async function leaveHousehold(request: Request, env: Env): Promise<Respon
     // Drain queued hh-bound writes so the snapshot includes them.
     await drainInventoryWrites(`hh:${code}`);
     await copyInventory(env, `hh:${code}`, user.id);
-    await deleteHouseholdMember(env, code, user.id);
+  }
+  // Deleting the member key is the write cutoff — inventoryOwner routes this
+  // user's new writes to the personal namespace from here on (also runs when
+  // the household record is already gone, to clear any stale member key).
+  await deleteHouseholdMember(env, code, user.id);
+  if (h) {
+    // Writes already bound to hh may still be queued — drain and snapshot once
+    // more so none are stranded or orphaned, then clean up if last member.
+    await drainInventoryWrites(`hh:${code}`);
+    await copyInventory(env, `hh:${code}`, user.id);
     if ((await listHouseholdMemberIds(env, code)).length === 0) {
       await deleteHousehold(env, code);
     }

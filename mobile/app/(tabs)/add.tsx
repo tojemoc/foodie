@@ -150,6 +150,7 @@ export default function AddItemScreen() {
         [{ resize: { width: 32 } }],
         { base64: true, format: ImageManipulator.SaveFormat.JPEG, compress: 0.5 },
       );
+      if (gen !== opGen.current) return; // backed out mid-processing — drop result
 
       const pixels = decodeJpegPixels(tiny.base64);
       setSource('produce');
