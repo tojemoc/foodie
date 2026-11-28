@@ -12,12 +12,21 @@ import type { SyncStatus } from './types';
 type StatusListener = (status: SyncStatus, message?: string) => void;
 const statusListeners = new Set<StatusListener>();
 
+let _status: SyncStatus = 'idle';
+let _message = 'Local';
+
+export function getSyncStatus(): { status: SyncStatus; message: string } {
+  return { status: _status, message: _message };
+}
+
 export function onSyncStatus(listener: StatusListener): () => void {
   statusListeners.add(listener);
   return () => statusListeners.delete(listener);
 }
 
 function setStatus(status: SyncStatus, message?: string): void {
+  _status = status;
+  if (message !== undefined) _message = message;
   for (const l of statusListeners) l(status, message);
 }
 

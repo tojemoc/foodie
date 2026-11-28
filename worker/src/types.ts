@@ -5,6 +5,16 @@ export interface User {
   username:  string;
   email:     string;
   createdAt: string;
+  /** Join code of the shared household inventory this user currently sees. */
+  household?: string;
+}
+
+/** Shared inventory group (`household:{code}`) — members read/write one items list.
+ *  Membership itself lives in `hhmember:{code}:{userId}` keys (atomic join/leave). */
+export interface Household {
+  code:      string;
+  createdBy: string;
+  createdAt: string;
 }
 
 /** Per-user notification / digest preferences (`prefs:{userId}`). */

@@ -5,6 +5,9 @@ interface Props {
   title: string;
   onPress: () => void;
   variant?: 'primary' | 'secondary' | 'danger' | 'ghost';
+  /** Rendered in its own Text node — a leading emoji inside `title` can blank
+   *  the whole label on Android (RN fontWeight+VS16 bug). */
+  emoji?: string;
   disabled?: boolean;
   loading?: boolean;
 }
@@ -13,6 +16,7 @@ export function Button({
   title,
   onPress,
   variant = 'primary',
+  emoji,
   disabled,
   loading,
 }: Props) {
@@ -41,7 +45,10 @@ export function Button({
       {loading ? (
         <ActivityIndicator color={fg} />
       ) : (
-        <Text style={[styles.label, { color: fg }]}>{title}</Text>
+        <View style={styles.labelRow}>
+          {!!emoji && <Text style={[styles.label, styles.emoji, { color: fg }]}>{emoji}</Text>}
+          <Text style={[styles.label, { color: fg }]}>{title}</Text>
+        </View>
       )}
     </Pressable>
   );
@@ -63,7 +70,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     borderWidth: 1,
   },
+  labelRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   label: { fontSize: 16, fontWeight: '700' },
+  emoji: { fontWeight: '400' },
   disabled: { opacity: 0.45 },
   pressed: { opacity: 0.85 },
   section: { marginBottom: spacing.sm, marginTop: spacing.md },

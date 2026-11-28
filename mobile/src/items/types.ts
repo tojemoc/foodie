@@ -74,6 +74,30 @@ export function daysUntilExpiry(expiryDate?: string, ref: Date = new Date()): nu
   return Math.round((expDay.getTime() - today.getTime()) / 86_400_000);
 }
 
+/** "2026-11-28" → "28.11.2026" — the display format everywhere in the app. */
+export function formatEuDate(iso?: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso ?? '');
+  return m ? `${m[3]}.${m[2]}.${m[1]}` : (iso ?? '');
+}
+
+/**
+ * Accept "DD.MM.YYYY" (also D.M.YYYY) or ISO "YYYY-MM-DD" → ISO string,
+ * or null when it isn't a real calendar date.
+ */
+export function parseDateInput(raw: string): string | null {
+  const t = raw.trim();
+  const iso = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(t);
+  const eu = /^(\d{1,2})\.(\d{1,2})\.(\d{4})$/.exec(t);
+  const parts = iso
+    ? { y: iso[1]!, m: iso[2]!, d: iso[3]! }
+    : eu
+      ? { y: eu[3]!, m: eu[2]!, d: eu[1]! }
+      : null;
+  if (!parts) return null;
+  const norm = `${parts.y}-${parts.m.padStart(2, '0')}-${parts.d.padStart(2, '0')}`;
+  return parseIsoLocalMidnight(norm) ? norm : null;
+}
+
 export function getExpiryStatus(expiryDate?: string, warnDays = 3): ExpiryStatus {
   const diffDays = daysUntilExpiry(expiryDate);
   if (diffDays === null) return 'unknown';
@@ -88,3 +112,17 @@ export const DEFAULT_PLACEMENTS = [
   { id: 'pantry', name: 'Pantry', emoji: '🗄️', color: '#A16207' },
   { id: 'counter', name: 'Counter', emoji: '🍎', color: '#16A34A' },
 ] as const;
+
+/**
+ * Display name for a stored placement. Items may hold a default id ("pantry"),
+ * a default name ("Pantry"), or any free text from the PWA / custom input
+ * ("Cupboard", "Fruit bowl"). Missing placement → "Unplaced".
+ */
+export function placementLabel(placement?: string): string {
+  if (!placement) return 'Unplaced';
+  const def = DEFAULT_PLACEMENTS.find(
+    (p) => p.id === placement || p.name === placement,
+  );
+  const label = def?.name ?? placement;
+  return label.charAt(0).toUpperCase() + label.slice(1);
+}

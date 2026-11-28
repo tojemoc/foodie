@@ -14,7 +14,7 @@ import { useRouter } from 'expo-router';
 import { Button, SectionTitle } from '../../src/components/Button';
 import { addItem, makeItem } from '../../src/items/store';
 import { pushToRemote } from '../../src/items/sync';
-import { DEFAULT_PLACEMENTS } from '../../src/items/types';
+import { DEFAULT_PLACEMENTS, formatEuDate, parseDateInput, placementLabel } from '../../src/items/types';
 import { datesFromOcrText, recognizeTextFromImageUri } from '../../src/ocr/textRecognition';
 import type { DateExtractionResult } from '../../src/ocr/dateExtraction';
 import { lookupBarcode, rememberProduct } from '../../src/products/lookup';
@@ -37,6 +37,9 @@ export default function AddItemScreen() {
   const [permission, requestPermission] = useCameraPermissions();
   const cameraRef = useRef<CameraView>(null);
   const scanningLock = useRef(false);
+  /** Bumped by Back/reset — async ops check it before applying results so a
+   *  stale lookup/capture can't reopen a screen or overwrite a newer attempt. */
+  const opGen = useRef(0);
 
   const [step, setStep] = useState<Step>('choose');
   const [loading, setLoading] = useState(false);
@@ -55,6 +58,7 @@ export default function AddItemScreen() {
   const [dateCandidates, setDateCandidates] = useState<DateExtractionResult[]>([]);
   const [ocrRaw, setOcrRaw] = useState('');
   const [placement, setPlacement] = useState('fridge');
+  const [customPlacement, setCustomPlacement] = useState('');
   const [produceMatches, setProduceMatches] = useState<ProduceMatch[]>([]);
   const [photoUri, setPhotoUri] = useState<string | undefined>();
   const [colorFp, setColorFp] = useState<string | undefined>();
@@ -62,6 +66,7 @@ export default function AddItemScreen() {
 
   const reset = useCallback(() => {
     scanningLock.current = false;
+    opGen.current += 1;
     setStep('choose');
     setEan('');
     setName('');
@@ -76,6 +81,7 @@ export default function AddItemScreen() {
     setDateCandidates([]);
     setOcrRaw('');
     setPlacement('fridge');
+    setCustomPlacement('');
     setProduceMatches([]);
     setPhotoUri(undefined);
     setColorFp(undefined);
@@ -102,8 +108,10 @@ export default function AddItemScreen() {
       setSource('barcode');
       setLoading(true);
       setStatusMsg('Looking up product…');
+      const gen = opGen.current;
       try {
         const product = await lookupBarcode(code).catch(() => null);
+        if (gen !== opGen.current) return; // backed out mid-lookup — drop result
         if (product) {
           setName(product.name);
           setBrand(product.brand ?? '');
@@ -111,10 +119,13 @@ export default function AddItemScreen() {
           setLookupSource(product.source);
           setPhotoUri(product.imageUrl);
         }
-      } finally {
-        setLoading(false);
-        setStatusMsg('');
         setStep('product');
+      } finally {
+        // A stale op must not clear the busy state of a newer one.
+        if (gen === opGen.current) {
+          setLoading(false);
+          setStatusMsg('');
+        }
       }
     },
     [step],
@@ -124,12 +135,14 @@ export default function AddItemScreen() {
     if (!cameraRef.current) return;
     setLoading(true);
     setStatusMsg('Recognizing produce on-device…');
+    const gen = opGen.current;
     try {
       const photo = await cameraRef.current.takePictureAsync({
         quality: 0.7,
         skipProcessing: true,
       });
       if (!photo?.uri) throw new Error('No photo');
+      if (gen !== opGen.current) return; // backed out mid-capture — drop result
       setPhotoUri(photo.uri);
 
       const tiny = await ImageManipulator.manipulateAsync(
@@ -137,6 +150,7 @@ export default function AddItemScreen() {
         [{ resize: { width: 32 } }],
         { base64: true, format: ImageManipulator.SaveFormat.JPEG, compress: 0.5 },
       );
+      if (gen !== opGen.current) return; // backed out mid-processing — drop result
 
       const pixels = decodeJpegPixels(tiny.base64);
       setSource('produce');
@@ -145,6 +159,7 @@ export default function AddItemScreen() {
         const fp = colorFingerprint(avg);
         setColorFp(fp);
         const matches = await recognizeProduce({ pixels, foregroundRatio: 0.5 });
+        if (gen !== opGen.current) return;
         setProduceMatches(matches);
         if (matches[0]) applyProduceMatch(matches[0]);
       } else {
@@ -156,11 +171,13 @@ export default function AddItemScreen() {
       setStep('product');
       if (pixels) setStatusMsg('');
     } catch {
-      setStatusMsg('Could not analyze photo — enter details manually.');
-      setSource('produce');
-      setStep('product');
+      if (gen === opGen.current) {
+        setStatusMsg('Could not analyze photo — enter details manually.');
+        setSource('produce');
+        setStep('product');
+      }
     } finally {
-      setLoading(false);
+      if (gen === opGen.current) setLoading(false);
     }
   }, []);
 
@@ -173,7 +190,8 @@ export default function AddItemScreen() {
     setQuantity(String(m.quantity));
     setUnit(m.unit);
     setPlacement(m.entry.defaultPlacement);
-    setExpiryDate(addDaysIso(m.entry.shelfLifeDays));
+    setCustomPlacement('');
+    setExpiryDate(formatEuDate(addDaysIso(m.entry.shelfLifeDays)));
     setLookupSource(`produce:${m.reason}`);
   }
 
@@ -181,36 +199,51 @@ export default function AddItemScreen() {
     if (!cameraRef.current) return;
     setLoading(true);
     setStatusMsg('Reading best-before date…');
+    const gen = opGen.current;
     try {
       const photo = await cameraRef.current.takePictureAsync({ quality: 0.9 });
       if (!photo?.uri) throw new Error('No photo');
       const ocr = await recognizeTextFromImageUri(photo.uri);
+      if (gen !== opGen.current) return;
       setOcrRaw(ocr.text);
       setDateCandidates(ocr.dates);
       if (ocr.bestDate) {
-        setExpiryDate(ocr.bestDate);
+        setExpiryDate(formatEuDate(ocr.bestDate));
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
         setStatusMsg('');
-      } else if (!ocr.text) {
+      } else if (ocr.engine === 'unlinked') {
         setStatusMsg(
           'On-device OCR not linked in this build. Paste label text or type the date.',
         );
+      } else if (ocr.engine === 'ocr-error') {
+        setStatusMsg('OCR failed on this device — paste label text or type the date.');
+      } else if (!ocr.text) {
+        setStatusMsg('No text found — retake closer/sharper, or type the date.');
       } else {
         setStatusMsg('No confident date found — pick a candidate or type one.');
       }
       setStep('expiry');
     } catch {
-      setStatusMsg('Capture failed — enter the date manually.');
-      setStep('expiry');
+      if (gen === opGen.current) {
+        setStatusMsg('Capture failed — enter the date manually.');
+        setStep('expiry');
+      }
     } finally {
-      setLoading(false);
+      if (gen === opGen.current) setLoading(false);
     }
   }, []);
 
   const save = useCallback(async () => {
     if (!name.trim()) return;
+    const expiry = expiryDate.trim() ? parseDateInput(expiryDate) : undefined;
+    if (expiryDate.trim() && !expiry) {
+      setStatusMsg('Expiry must be DD.MM.YYYY');
+      setStep('expiry');
+      return;
+    }
     const qty = Number(quantity) || 1;
-    const place = DEFAULT_PLACEMENTS.find((p) => p.id === placement);
+    const custom = customPlacement.trim();
+    const place = custom ? undefined : DEFAULT_PLACEMENTS.find((p) => p.id === placement);
     const item = makeItem({
       name: name.trim(),
       productName: name.trim(),
@@ -219,8 +252,8 @@ export default function AddItemScreen() {
       format: ean ? 'EAN' : 'NONE',
       category,
       notes: ocrRaw ? `OCR: ${ocrRaw.slice(0, 200)}` : '',
-      expiryDate: expiryDate || undefined,
-      placement: place?.name ?? placement,
+      expiryDate: expiry ?? undefined,
+      placement: custom || place?.name || placement,
       color: place?.color ?? colors.accent,
       emoji,
       quantity: qty,
@@ -246,7 +279,7 @@ export default function AddItemScreen() {
   }, [
     name, brand, ean, category, ocrRaw, expiryDate, placement, emoji,
     quantity, unit, photoUri, source, lookupSource, colorFp, selectedProduceId,
-    reset, router,
+    customPlacement, reset, router,
   ]);
 
   const header = useMemo(() => {
@@ -264,6 +297,12 @@ export default function AddItemScreen() {
   }, [step]);
 
   const showCamera = step === 'barcode' || step === 'produce' || step === 'expiry-cam';
+
+  // Review shows DD.MM.YYYY even if the field still holds raw ISO.
+  const expiryIso = expiryDate.trim() ? parseDateInput(expiryDate) : null;
+  const expiryDisplay = expiryIso
+    ? formatEuDate(expiryIso)
+    : expiryDate.trim() || 'no expiry';
 
   return (
     <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
@@ -325,6 +364,9 @@ export default function AddItemScreen() {
               variant="ghost"
               onPress={() => {
                 scanningLock.current = true;
+                opGen.current += 1;
+                setLoading(false);
+                setStatusMsg('');
                 setStep('product');
                 setSource('barcode');
               }}
@@ -333,9 +375,40 @@ export default function AddItemScreen() {
           {step === 'expiry-cam' && (
             <>
               <Button title="Capture date label" onPress={() => void captureExpiry()} loading={loading} />
-              <Button title="Type date instead" variant="ghost" onPress={() => setStep('expiry')} />
+              <Button
+                title="Type date instead"
+                variant="ghost"
+                onPress={() => {
+                  opGen.current += 1;
+                  setLoading(false);
+                  setStatusMsg('');
+                  setStep('expiry');
+                }}
+              />
             </>
           )}
+          <Button
+            title="Back"
+            variant="ghost"
+            onPress={() => {
+              scanningLock.current = false;
+              opGen.current += 1;
+              setLoading(false);
+              setStatusMsg(''); // the cancelled op's message is stale either way
+              if (step === 'expiry-cam') {
+                setStep('expiry'); // keep the item + its photo — just leave the camera
+              } else {
+                // Fresh attempt — drop a cancelled scan's leftovers so the next
+                // capture doesn't inherit a stale photo, barcode or matches.
+                setEan('');
+                setPhotoUri(undefined);
+                setProduceMatches([]);
+                setColorFp(undefined);
+                setSelectedProduceId(undefined);
+                setStep('choose');
+              }
+            }}
+          />
         </View>
       )}
 
@@ -348,7 +421,8 @@ export default function AddItemScreen() {
               {produceMatches.slice(0, 4).map((m) => (
                 <Button
                   key={m.entry.id}
-                  title={`${m.entry.emoji} ${m.entry.name} · qty ${m.quantity} (${Math.round(m.confidence * 100)}%)`}
+                  emoji={m.entry.emoji}
+                  title={`${m.entry.name} · qty ${m.quantity} (${Math.round(m.confidence * 100)}%)`}
                   variant={selectedProduceId === m.entry.id ? 'primary' : 'secondary'}
                   onPress={() => applyProduceMatch(m)}
                 />
@@ -384,15 +458,15 @@ export default function AddItemScreen() {
               {dateCandidates.slice(0, 5).map((d) => (
                 <Button
                   key={`${d.date}-${d.pattern}`}
-                  title={`${d.date} · ${d.pattern} (${Math.round(d.confidence * 100)}%)`}
-                  variant={expiryDate === d.date ? 'primary' : 'secondary'}
-                  onPress={() => setExpiryDate(d.date)}
+                  title={`${formatEuDate(d.date)} · ${d.pattern} (${Math.round(d.confidence * 100)}%)`}
+                  variant={expiryDate === formatEuDate(d.date) ? 'primary' : 'secondary'}
+                  onPress={() => setExpiryDate(formatEuDate(d.date))}
                 />
               ))}
             </>
           )}
           <SectionTitle>Or type / paste</SectionTitle>
-          <TextInput style={styles.input} value={expiryDate} onChangeText={setExpiryDate} placeholder="YYYY-MM-DD" placeholderTextColor={colors.textMuted} />
+          <TextInput style={styles.input} value={expiryDate} onChangeText={setExpiryDate} placeholder="DD.MM.YYYY" placeholderTextColor={colors.textMuted} />
           <TextInput
             style={[styles.input, styles.multiline]}
             value={ocrRaw}
@@ -400,7 +474,7 @@ export default function AddItemScreen() {
               setOcrRaw(t);
               const parsed = datesFromOcrText(t);
               setDateCandidates(parsed.dates);
-              if (parsed.bestDate) setExpiryDate(parsed.bestDate);
+              if (parsed.bestDate) setExpiryDate(formatEuDate(parsed.bestDate));
             }}
             placeholder="Paste OCR / label text to extract dates"
             placeholderTextColor={colors.textMuted}
@@ -417,11 +491,25 @@ export default function AddItemScreen() {
           {DEFAULT_PLACEMENTS.map((p) => (
             <Button
               key={p.id}
-              title={`${p.emoji} ${p.name}`}
+              emoji={p.emoji}
+              title={p.name}
               variant={placement === p.id ? 'primary' : 'secondary'}
-              onPress={() => setPlacement(p.id)}
+              onPress={() => {
+                setPlacement(p.id);
+                setCustomPlacement('');
+              }}
             />
           ))}
+          <TextInput
+            style={styles.input}
+            value={customPlacement}
+            onChangeText={(t) => {
+              setCustomPlacement(t);
+              if (t.trim()) setPlacement('');
+            }}
+            placeholder="Or a custom place (e.g. Cellar)"
+            placeholderTextColor={colors.textMuted}
+          />
           <Button title="Review" onPress={() => setStep('review')} />
           <Button title="Back" variant="ghost" onPress={() => setStep('expiry')} />
         </View>
@@ -433,7 +521,7 @@ export default function AddItemScreen() {
             {emoji} {name} {brand ? `(${brand})` : ''}
           </Text>
           <Text style={styles.muted}>
-            {quantity} {unit} · {placement} · {expiryDate || 'no expiry'}
+            {quantity} {unit} · {customPlacement.trim() || placementLabel(placement)} · {expiryDisplay}
           </Text>
           {!!ean && <Text style={styles.muted}>Barcode {ean}</Text>}
           <Button title="Save item" onPress={() => void save()} loading={loading} />

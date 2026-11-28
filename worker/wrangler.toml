@@ -68,6 +68,30 @@ EMAIL_FROM_NAME  = "Foodie Staging"
 [env.staging.triggers]
 crons = ["0 * * * *"]
 
+# ── Production environment ─────────────────────────────────────
+# `wrangler deploy --env production` (release.yml). Name is pinned to
+# "foodie-api" so the worker keeps its URL (clients hardcode
+# foodie-api.tojemoc.workers.dev) and its existing secrets.
+[env.production]
+name = "foodie-api"
+
+[[env.production.kv_namespaces]]
+binding = "FOODIE_KV"
+id      = "c10dfc1b686d4d95a207bc18f5f96573"
+
+[[env.production.durable_objects.bindings]]
+name = "MAGIC_LINK_GATE"
+class_name = "MagicLinkGate"
+
+[env.production.vars]
+FRONTEND_ORIGIN  = "https://foodie-prod.pages.dev"
+FRONTEND_RP_ID   = "foodie-prod.pages.dev"
+EMAIL_FROM       = "foodie@tjm.sk"
+EMAIL_FROM_NAME  = "Foodie Team"
+
+[env.production.triggers]
+crons = ["0 * * * *"]
+
 # ── Local dev ──────────────────────────────────────────────────
 [dev]
 port = 8787
