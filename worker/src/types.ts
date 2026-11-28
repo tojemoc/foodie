@@ -9,11 +9,11 @@ export interface User {
   household?: string;
 }
 
-/** Shared inventory group (`household:{code}`) — members read/write one items list. */
+/** Shared inventory group (`household:{code}`) — members read/write one items list.
+ *  Membership itself lives in `hhmember:{code}:{userId}` keys (atomic join/leave). */
 export interface Household {
   code:      string;
   createdBy: string;
-  members:   string[];
   createdAt: string;
 }
 

@@ -45,10 +45,10 @@ export default function InventoryScreen() {
     );
   }, [items]);
 
-  // Selected place vanished (all its items removed) → back to "all".
-  useEffect(() => {
-    if (items.length && place !== 'all' && !places.includes(place)) setPlace('all');
-  }, [items.length, places, place]);
+  // A selected place stays selected even with zero items — its chip is kept so
+  // the empty list is a deliberate view, not a filter that bounced back.
+  const placeChips =
+    place !== 'all' && !places.includes(place) ? [...places, place] : places;
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -130,7 +130,7 @@ export default function InventoryScreen() {
         style={styles.placeRow}
         contentContainerStyle={styles.placeRowContent}
       >
-        {['all', ...places].map((p) => (
+        {['all', ...placeChips].map((p) => (
           <Pressable
             key={p}
             onPress={() => setPlace(p)}

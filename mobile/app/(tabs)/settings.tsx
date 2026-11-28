@@ -1,6 +1,6 @@
 import * as DocumentPicker from 'expo-document-picker';
 import * as FileSystem from 'expo-file-system/legacy';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Linking, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { Button, SectionTitle } from '../../src/components/Button';
@@ -48,6 +48,9 @@ export default function SettingsScreen() {
   const [status, setStatus] = useState('');
   const [household, setHousehold] = useState<HouseholdInfo | null>(null);
   const [joinCode, setJoinCode] = useState('');
+  /** Bumped on every household mutation and refresh — a stale in-flight
+   *  /household response is dropped instead of overwriting newer state. */
+  const hhGen = useRef(0);
 
   const refresh = useCallback(async () => {
     await refreshDailyExpiryDigest();
@@ -59,8 +62,9 @@ export default function SettingsScreen() {
     }
     const prefs = await fetchPrefs();
     if (!prefs.error) setEmailOn(!!prefs.emailDigest);
+    const gen = ++hhGen.current;
     const hh = await fetchHousehold();
-    if (!hh.error) setHousehold(hh.household ?? null);
+    if (!hh.error && gen === hhGen.current) setHousehold(hh.household ?? null);
   }, [session]);
 
   useEffect(() => {
@@ -128,6 +132,7 @@ export default function SettingsScreen() {
       setStatus(res.error ?? 'Could not create household');
       return;
     }
+    hhGen.current += 1;
     setHousehold(res.household);
     void syncOnOpen();
     setStatus(`Household created — share code ${res.household.code} so others can join.`);
@@ -145,6 +150,7 @@ export default function SettingsScreen() {
       return;
     }
     setJoinCode('');
+    hhGen.current += 1;
     await refresh();
     void syncOnOpen();
     setStatus(`Joined household ${code} — inventory is now shared.`);
@@ -159,6 +165,7 @@ export default function SettingsScreen() {
       setStatus(res.error);
       return;
     }
+    hhGen.current += 1;
     setHousehold(null);
     void syncOnOpen();
     setStatus('Left household — back to your personal inventory.');

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
-import { onSyncStatus } from '../items/sync';
+import { getSyncStatus, onSyncStatus } from '../items/sync';
 import type { SyncStatus } from '../items/types';
 import { colors, spacing } from '../theme/colors';
 
@@ -14,17 +14,11 @@ const STATUS_COLOR: Record<SyncStatus, string> = {
 
 /** Live sync state pill — same idea as the PWA status badge. */
 export function SyncBadge() {
-  const [status, setStatus] = useState<SyncStatus>('idle');
-  const [label, setLabel] = useState('Local');
+  const [sync, setSync] = useState(getSyncStatus);
+  const { status, message: label } = sync;
 
-  useEffect(
-    () =>
-      onSyncStatus((s, message) => {
-        setStatus(s);
-        if (message) setLabel(message);
-      }),
-    [],
-  );
+  // Module state is updated before listeners fire — re-read it for a consistent pair.
+  useEffect(() => onSyncStatus(() => setSync(getSyncStatus())), []);
 
   return (
     <View style={styles.badge} accessibilityRole="text" accessibilityLabel={`Sync: ${label}`}>

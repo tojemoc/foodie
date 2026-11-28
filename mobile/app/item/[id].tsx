@@ -40,17 +40,32 @@ export default function ItemDetailScreen() {
   // Skip the "Item not found" flash during delete-then-back.
   const deleting = useRef(false);
   // Seed the form once per item; don't clobber edits on store refreshes.
-  const seededFor = useRef<string | null>(null);
+  // The seeded snapshot also drives the save diff — only changed fields write.
+  const seeded = useRef<{
+    id: string;
+    name: string;
+    quantity: string;
+    unit: string;
+    expiry: string;
+    place: string;
+  } | null>(null);
   useEffect(() => {
-    if (!item || seededFor.current === item.id) return;
-    seededFor.current = item.id;
-    setName(item.productName || item.name);
-    setQuantity(item.quantity ? String(item.quantity) : '');
-    setUnit(item.unit ?? '');
+    if (!item || seeded.current?.id === item.id) return;
+    const place = item.placement ? placementLabel(item.placement) : '';
+    seeded.current = {
+      id: item.id,
+      name: item.productName || item.name,
+      quantity: item.quantity != null ? String(item.quantity) : '',
+      unit: item.unit ?? '',
+      expiry: item.expiryDate ?? '',
+      place,
+    };
+    setName(seeded.current.name);
+    setQuantity(seeded.current.quantity);
+    setUnit(seeded.current.unit);
     setExpiryDate(item.expiryDate ? formatEuDate(item.expiryDate) : '');
-    const place = placementLabel(item.placement);
     if (defaultPlacementNames.has(place)) setPlacement(place);
-    else if (item.placement) setCustomPlace(place === 'Unplaced' ? '' : place);
+    else if (place) setCustomPlace(place);
   }, [item]);
 
   if (!item) {
@@ -83,18 +98,20 @@ export default function ItemDetailScreen() {
       setStatusMsg('Name cannot be empty');
       return;
     }
-    const place = customPlace.trim() || placement || undefined;
-    updateItem(
-      touchItem({
-        ...item,
-        name: trimmedName,
-        productName: trimmedName,
-        quantity: qty,
-        unit: unit.trim() || undefined,
-        expiryDate: exp || undefined,
-        placement: place,
-      }),
-    );
+    // Diff against the seeded snapshot — an untouched field keeps whatever the
+    // store holds now (e.g. a quantity another device updated while editing).
+    const s = seeded.current;
+    const place = customPlace.trim() || placement;
+    const patch: Partial<Item> = {};
+    if (!s || trimmedName !== s.name) {
+      patch.name = trimmedName;
+      patch.productName = trimmedName;
+    }
+    if (!s || quantity !== s.quantity) patch.quantity = qty;
+    if (!s || unit.trim() !== s.unit) patch.unit = unit.trim() || undefined;
+    if (!s || exp !== s.expiry) patch.expiryDate = exp || undefined;
+    if (!s || place !== s.place) patch.placement = place || undefined;
+    updateItem(touchItem({ ...item, ...patch }));
     void pushToRemote();
     router.back();
   };

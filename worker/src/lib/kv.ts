@@ -136,16 +136,66 @@ export const getHousehold = (env: Env, code: string) =>
 export const putHousehold = (env: Env, h: Household) =>
   env.FOODIE_KV.put(`household:${h.code}`, JSON.stringify(h));
 
+// Membership lives in per-member keys (`hhmember:{code}:{userId}`) — a join or
+// leave is a single atomic put/delete, so overlapping joins never lose a member
+// the way a read-modify-write members array would.
+export const putHouseholdMember = (env: Env, code: string, userId: string) =>
+  env.FOODIE_KV.put(`hhmember:${code}:${userId}`, '1');
+
+export const deleteHouseholdMember = (env: Env, code: string, userId: string) =>
+  env.FOODIE_KV.delete(`hhmember:${code}:${userId}`);
+
+export async function listHouseholdMemberIds(env: Env, code: string): Promise<string[]> {
+  const prefix = `hhmember:${code}:`;
+  const ids: string[] = [];
+  let cursor: string | undefined;
+  do {
+    const list = await env.FOODIE_KV.list({ prefix, cursor });
+    for (const { name } of list.keys) ids.push(name.slice(prefix.length));
+    cursor = list.list_complete ? undefined : list.cursor;
+  } while (cursor);
+  return ids;
+}
+
 export async function deleteHousehold(env: Env, code: string): Promise<void> {
   await env.FOODIE_KV.delete(`household:${code}`);
   await env.FOODIE_KV.delete(`items:hh:${code}`);
   await env.FOODIE_KV.delete(`tombstones:hh:${code}`);
+  for (const id of await listHouseholdMemberIds(env, code)) {
+    await deleteHouseholdMember(env, code, id);
+  }
 }
 
 /** Inventory owner: household members share `hh:{code}` instead of their userId. */
 export async function inventoryOwner(env: Env, userId: string): Promise<string> {
   const user = await getUser(env, userId);
   return user?.household ? `hh:${user.household}` : userId;
+}
+
+/**
+ * Copy inventory (items + tombstones) between owner namespaces, union-merging
+ * with whatever the destination already holds. Idempotent — safe to retry.
+ * Used so household join/leave never strands a user's server-side items.
+ */
+export async function copyInventory(
+  env: Env,
+  fromOwner: string,
+  toOwner: string,
+): Promise<void> {
+  if (fromOwner === toOwner) return;
+  const [fromItems, toItems, fromTomb, toTomb] = await Promise.all([
+    env.FOODIE_KV.get<Item[]>(`items:${fromOwner}`, 'json'),
+    env.FOODIE_KV.get<Item[]>(`items:${toOwner}`, 'json'),
+    env.FOODIE_KV.get<Tombstone[]>(`tombstones:${fromOwner}`, 'json'),
+    env.FOODIE_KV.get<Tombstone[]>(`tombstones:${toOwner}`, 'json'),
+  ]);
+  const tombstones = pruneTombstones(mergeTombstones(toTomb ?? [], fromTomb ?? []));
+  const gone = new Set(tombstones.map((t) => t.id));
+  const items = mergeItemsByVersion(toItems ?? [], fromItems ?? []).filter(
+    (c) => !gone.has(c.id),
+  );
+  await env.FOODIE_KV.put(`items:${toOwner}`, JSON.stringify(items));
+  await env.FOODIE_KV.put(`tombstones:${toOwner}`, JSON.stringify(tombstones));
 }
 
 // ── Items (legacy KV key `cards:` still read for migration) ───────────────────
@@ -172,6 +222,17 @@ export function mergeTombstones(a: Tombstone[], b: Tombstone[]): Tombstone[] {
 export function pruneTombstones(tombstones: Tombstone[]): Tombstone[] {
   const cutoff = Date.now() - TOMBSTONE_MAX_AGE_MS;
   return tombstones.filter(t => new Date(t.deletedAt).getTime() > cutoff);
+}
+
+/** Union by id — keeps the item with the newer updatedAt (same rule clients use). */
+export function mergeItemsByVersion(a: Item[], b: Item[]): Item[] {
+  const map = new Map<string, Item>();
+  for (const item of a) map.set(item.id, item);
+  for (const item of b) {
+    const ex = map.get(item.id);
+    if (!ex || item.updatedAt >= ex.updatedAt) map.set(item.id, item);
+  }
+  return Array.from(map.values());
 }
 
 /**
@@ -251,11 +312,8 @@ async function flushInventoryWrites(userId: string): Promise<void> {
       const batch = pendingWrites.get(userId)!;
       pendingWrites.delete(userId);
       try {
-        if (batch.items !== undefined) {
-          await batch.env.FOODIE_KV.put(`items:${userId}`, JSON.stringify(batch.items));
-          // Drop legacy key after a successful write so digests/clients converge.
-          await batch.env.FOODIE_KV.delete(`cards:${userId}`);
-        }
+        // Merge tombstones first — the merged set gates which merged items persist.
+        let mergedTombstones: Tombstone[] | undefined;
         if (batch.tombstones !== undefined) {
           let toWrite = batch.tombstones;
           if (batch.mergeTombstonesOnFlush) {
@@ -263,10 +321,28 @@ async function flushInventoryWrites(userId: string): Promise<void> {
               (await batch.env.FOODIE_KV.get<Tombstone[]>(`tombstones:${userId}`, 'json')) ?? [];
             toWrite = pruneTombstones(mergeTombstones(stored, batch.tombstones));
           }
+          mergedTombstones = toWrite;
           await batch.env.FOODIE_KV.put(
             `tombstones:${userId}`,
             JSON.stringify(toWrite),
           );
+        }
+        if (batch.items !== undefined) {
+          // Server-side reconciliation: a stale POST must not drop items another
+          // device added concurrently. Union by id, newer updatedAt wins.
+          const stored =
+            (await batch.env.FOODIE_KV.get<Item[]>(`items:${userId}`, 'json')) ?? [];
+          const tombstones =
+            mergedTombstones ??
+            (await batch.env.FOODIE_KV.get<Tombstone[]>(`tombstones:${userId}`, 'json')) ??
+            [];
+          const gone = new Set(tombstones.map((t) => t.id));
+          const merged = mergeItemsByVersion(stored, batch.items).filter(
+            (c) => !gone.has(c.id),
+          );
+          await batch.env.FOODIE_KV.put(`items:${userId}`, JSON.stringify(merged));
+          // Drop legacy key after a successful write so digests/clients converge.
+          await batch.env.FOODIE_KV.delete(`cards:${userId}`);
         }
         for (const w of batch.waiters) w.resolve();
       } catch (err) {

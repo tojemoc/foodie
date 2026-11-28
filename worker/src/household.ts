@@ -2,10 +2,14 @@ import type { Env, Household } from './types.js';
 import { jsonResponse } from './lib/http.js';
 import { verifyToken } from './auth/jwt.js';
 import {
+  copyInventory,
   deleteHousehold,
+  deleteHouseholdMember,
   getHousehold,
   getUser,
+  listHouseholdMemberIds,
   putHousehold,
+  putHouseholdMember,
   putUser,
 } from './lib/kv.js';
 
@@ -34,26 +38,25 @@ export async function getHouseholdInfo(request: Request, env: Env): Promise<Resp
   if (!user.household) return jsonResponse({ household: null }, 200, env);
 
   const h = await getHousehold(env, user.household);
-  if (!h) {
-    // Dangling membership — clean it up and report none.
-    user.household = undefined;
-    await putUser(env, user);
-    return jsonResponse({ household: null }, 200, env);
-  }
-
+  const memberIds = await listHouseholdMemberIds(env, user.household);
   const members = (await Promise.all(
-    h.members.map(async (id) => {
+    memberIds.map(async (id) => {
       const m = await getUser(env, id);
       return m ? { id: m.id, username: m.username, email: m.email } : null;
     }),
   )).filter((m) => m !== null);
 
+  // A missing household record is treated as a lag/lookup failure, never as
+  // proof the membership is gone — we report the code without clearing
+  // user.household so a later read (or a leave) can still reconcile.
   return jsonResponse(
     {
       household: {
-        code: h.code,
-        createdBy: h.createdBy,
-        members: members.filter(Boolean),
+        code: user.household,
+        createdBy: h?.createdBy ?? '',
+        members: members.length
+          ? members
+          : [{ id: user.id, username: user.username, email: user.email }],
       },
     },
     200,
@@ -72,12 +75,16 @@ export async function createHousehold(request: Request, env: Env): Promise<Respo
   for (let i = 0; i < 5 && !h; i++) {
     const code = newCode();
     if (!(await getHousehold(env, code))) {
-      h = { code, createdBy: user.id, members: [user.id], createdAt: new Date().toISOString() };
+      h = { code, createdBy: user.id, createdAt: new Date().toISOString() };
     }
   }
   if (!h) return jsonResponse({ error: 'Could not allocate a household code' }, 500, env);
 
   await putHousehold(env, h);
+  // Bring the creator's server-side inventory into the shared namespace before
+  // switching the owner — idempotent merge, safe to retry on a later join.
+  await copyInventory(env, user.id, `hh:${h.code}`);
+  await putHouseholdMember(env, h.code, user.id);
   user.household = h.code;
   await putUser(env, user);
   return jsonResponse({ household: { code: h.code, createdBy: h.createdBy, members: [
@@ -99,10 +106,11 @@ export async function joinHousehold(request: Request, env: Env): Promise<Respons
     return jsonResponse({ error: 'Already in a household — leave it first' }, 409, env);
   }
 
-  if (!h.members.includes(user.id)) {
-    h.members.push(user.id);
-    await putHousehold(env, h);
-  }
+  // Merge the member's server-side inventory into the shared namespace before
+  // the owner switch — the copy is idempotent and does not depend on the
+  // device's local cache being populated.
+  await copyInventory(env, user.id, `hh:${code}`);
+  await putHouseholdMember(env, code, user.id);
   if (user.household !== code) {
     user.household = code;
     await putUser(env, user);
@@ -116,14 +124,19 @@ export async function leaveHousehold(request: Request, env: Env): Promise<Respon
   if (!user.household) return jsonResponse({ ok: true }, 200, env);
 
   const code = user.household;
-  user.household = undefined;
-  await putUser(env, user);
-
   const h = await getHousehold(env, code);
   if (h) {
-    h.members = h.members.filter((id) => id !== user.id);
-    if (h.members.length === 0) await deleteHousehold(env, code);
-    else await putHousehold(env, h);
+    // Snapshot the shared inventory into the personal namespace FIRST — before
+    // membership removal and before deleteHousehold can erase the shared copy.
+    await copyInventory(env, `hh:${code}`, user.id);
+    await deleteHouseholdMember(env, code, user.id);
+    if ((await listHouseholdMemberIds(env, code)).length === 0) {
+      await deleteHousehold(env, code);
+    }
   }
+  // user.household clears last so an interrupted attempt stays retryable —
+  // every step above is idempotent and re-runs on the next leave call.
+  user.household = undefined;
+  await putUser(env, user);
   return jsonResponse({ ok: true }, 200, env);
 }

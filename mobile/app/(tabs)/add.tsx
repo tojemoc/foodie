@@ -37,6 +37,9 @@ export default function AddItemScreen() {
   const [permission, requestPermission] = useCameraPermissions();
   const cameraRef = useRef<CameraView>(null);
   const scanningLock = useRef(false);
+  /** Bumped by Back/reset — async ops check it before applying results so a
+   *  stale lookup/capture can't reopen a screen or overwrite a newer attempt. */
+  const opGen = useRef(0);
 
   const [step, setStep] = useState<Step>('choose');
   const [loading, setLoading] = useState(false);
@@ -63,6 +66,7 @@ export default function AddItemScreen() {
 
   const reset = useCallback(() => {
     scanningLock.current = false;
+    opGen.current += 1;
     setStep('choose');
     setEan('');
     setName('');
@@ -104,8 +108,10 @@ export default function AddItemScreen() {
       setSource('barcode');
       setLoading(true);
       setStatusMsg('Looking up product…');
+      const gen = opGen.current;
       try {
         const product = await lookupBarcode(code).catch(() => null);
+        if (gen !== opGen.current) return; // backed out mid-lookup — drop result
         if (product) {
           setName(product.name);
           setBrand(product.brand ?? '');
@@ -113,10 +119,10 @@ export default function AddItemScreen() {
           setLookupSource(product.source);
           setPhotoUri(product.imageUrl);
         }
+        setStep('product');
       } finally {
         setLoading(false);
         setStatusMsg('');
-        setStep('product');
       }
     },
     [step],
@@ -126,12 +132,14 @@ export default function AddItemScreen() {
     if (!cameraRef.current) return;
     setLoading(true);
     setStatusMsg('Recognizing produce on-device…');
+    const gen = opGen.current;
     try {
       const photo = await cameraRef.current.takePictureAsync({
         quality: 0.7,
         skipProcessing: true,
       });
       if (!photo?.uri) throw new Error('No photo');
+      if (gen !== opGen.current) return; // backed out mid-capture — drop result
       setPhotoUri(photo.uri);
 
       const tiny = await ImageManipulator.manipulateAsync(
@@ -147,6 +155,7 @@ export default function AddItemScreen() {
         const fp = colorFingerprint(avg);
         setColorFp(fp);
         const matches = await recognizeProduce({ pixels, foregroundRatio: 0.5 });
+        if (gen !== opGen.current) return;
         setProduceMatches(matches);
         if (matches[0]) applyProduceMatch(matches[0]);
       } else {
@@ -158,9 +167,11 @@ export default function AddItemScreen() {
       setStep('product');
       if (pixels) setStatusMsg('');
     } catch {
-      setStatusMsg('Could not analyze photo — enter details manually.');
-      setSource('produce');
-      setStep('product');
+      if (gen === opGen.current) {
+        setStatusMsg('Could not analyze photo — enter details manually.');
+        setSource('produce');
+        setStep('product');
+      }
     } finally {
       setLoading(false);
     }
@@ -184,10 +195,12 @@ export default function AddItemScreen() {
     if (!cameraRef.current) return;
     setLoading(true);
     setStatusMsg('Reading best-before date…');
+    const gen = opGen.current;
     try {
       const photo = await cameraRef.current.takePictureAsync({ quality: 0.9 });
       if (!photo?.uri) throw new Error('No photo');
       const ocr = await recognizeTextFromImageUri(photo.uri);
+      if (gen !== opGen.current) return;
       setOcrRaw(ocr.text);
       setDateCandidates(ocr.dates);
       if (ocr.bestDate) {
@@ -207,8 +220,10 @@ export default function AddItemScreen() {
       }
       setStep('expiry');
     } catch {
-      setStatusMsg('Capture failed — enter the date manually.');
-      setStep('expiry');
+      if (gen === opGen.current) {
+        setStatusMsg('Capture failed — enter the date manually.');
+        setStep('expiry');
+      }
     } finally {
       setLoading(false);
     }
@@ -347,7 +362,14 @@ export default function AddItemScreen() {
           {step === 'expiry-cam' && (
             <>
               <Button title="Capture date label" onPress={() => void captureExpiry()} loading={loading} />
-              <Button title="Type date instead" variant="ghost" onPress={() => setStep('expiry')} />
+              <Button
+                title="Type date instead"
+                variant="ghost"
+                onPress={() => {
+                  opGen.current += 1;
+                  setStep('expiry');
+                }}
+              />
             </>
           )}
           <Button
@@ -355,6 +377,7 @@ export default function AddItemScreen() {
             variant="ghost"
             onPress={() => {
               scanningLock.current = false;
+              opGen.current += 1;
               setStep(step === 'expiry-cam' ? 'expiry' : 'choose');
             }}
           />
