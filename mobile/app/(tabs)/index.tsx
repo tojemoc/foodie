@@ -190,7 +190,7 @@ const styles = StyleSheet.create({
     marginBottom: spacing.sm,
   },
   filters: { flexDirection: 'row', gap: spacing.sm, marginBottom: spacing.sm },
-  placeRow: { flexGrow: 0, marginBottom: spacing.md },
+  placeRow: { flexGrow: 0, flexShrink: 0, marginBottom: spacing.md },
   placeRowContent: { gap: spacing.sm, paddingRight: spacing.md },
   chip: {
     paddingHorizontal: 14,
