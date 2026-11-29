@@ -113,7 +113,7 @@ export default function InventoryScreen() {
       {update && (
         <Pressable
           style={styles.updateBanner}
-          onPress={() => void Linking.openURL(update.url)}
+          onPress={() => void Linking.openURL(update.url).catch(() => {})}
         >
           <Text style={styles.updateText}>Update available — v{update.version}</Text>
         </Pressable>

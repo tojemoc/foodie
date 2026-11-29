@@ -382,7 +382,9 @@ export default function SettingsScreen() {
       <Button
         title="Open Foodie on GitHub"
         variant="ghost"
-        onPress={() => void Linking.openURL('https://github.com/tojemoc/foodie')}
+        onPress={() =>
+          void Linking.openURL('https://github.com/tojemoc/foodie').catch(() => {})
+        }
       />
     </View>
   );
