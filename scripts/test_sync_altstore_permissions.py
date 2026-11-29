@@ -35,10 +35,13 @@ class SyncAltStorePermissionsTests(unittest.TestCase):
                 "Payload/Foodie.app/Info.plist",
                 plistlib.dumps(info),
             )
+            blob = plistlib.dumps(entitlements, fmt=plistlib.FMT_XML)
             ipa.writestr(
                 "Payload/Foodie.app/Foodie",
-                b"binary-signature"
-                + plistlib.dumps(entitlements, fmt=plistlib.FMT_XML),
+                b"binary<?xml decoy</plist>"
+                + b"\xfa\xde\x71\x71"
+                + (8 + len(blob)).to_bytes(4, "big")
+                + blob,
             )
 
         self.source = {
