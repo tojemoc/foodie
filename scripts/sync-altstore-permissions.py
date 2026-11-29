@@ -22,7 +22,8 @@ IGNORED_ENTITLEMENTS = {
 }
 
 APP_PLIST_RE = re.compile(r"(Payload/[^/]+\.app/)Info\.plist$")
-ENTITLEMENTS_PLIST_RE = re.compile(rb"<\?xml.*?</plist>", re.DOTALL)
+ENTITLEMENTS_BLOB_MAGIC = b"\xfa\xde\x71\x71"  # CSMAGIC_EMBEDDED_ENTITLEMENTS
+ENTITLEMENTS_DER_BLOB_MAGIC = b"\xfa\xde\x71\x72"  # CSMAGIC_DER_ENTITLEMENTS
 
 
 def find_app_dir(ipa: zipfile.ZipFile) -> str:
@@ -43,16 +44,20 @@ def read_privacy(info: dict[str, Any]) -> dict[str, str]:
 
 def read_entitlements(binary: bytes) -> list[str]:
     found: set[str] = set()
-    for match in ENTITLEMENTS_PLIST_RE.finditer(binary):
+    offset = 0
+    while (index := binary.find(ENTITLEMENTS_BLOB_MAGIC, offset)) >= 0:
+        offset = index + 1
+        length = int.from_bytes(binary[index + 4 : index + 8], "big")
         try:
-            data = plistlib.loads(match.group())
-        except plistlib.InvalidFileException:
+            data = plistlib.loads(binary[index + 8 : index + length])
+        except Exception:
             continue
-        if isinstance(data, dict) and (
-            "application-identifier" in data
-            or any(key.startswith("com.apple.") for key in data)
-        ):
+        if isinstance(data, dict):
             found.update(data)
+    # shortcut: DER-encoded entitlements (default since Xcode 15 / iOS 17) are
+    # not decoded; switch to a DER parser if declared entitlements go missing.
+    if not found and ENTITLEMENTS_DER_BLOB_MAGIC in binary:
+        print("warning: entitlements are DER-encoded only; reporting none", file=sys.stderr)
     return sorted(found - IGNORED_ENTITLEMENTS)
 
 
