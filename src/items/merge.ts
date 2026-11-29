@@ -6,6 +6,14 @@ export interface MergeResult {
 }
 
 /**
+ * Trash metadata outranks a bare id: a snapshot copy must not overwrite a
+ * restore/purge marker, and a snapshot survives a plain tombstone.
+ */
+function tombstoneScore(t: Tombstone): number {
+  return t.purged ? 3 : t.restoredAt ? 2 : t.item ? 1 : 0;
+}
+
+/**
  * Merge local and remote state, respecting tombstones and updatedAt timestamps.
  *
  * Rules:
@@ -23,7 +31,11 @@ export function mergeItems(
   const tombstoneMap = new Map<string, Tombstone>();
   for (const t of [...remoteTombstones, ...localTombstones]) {
     const existing = tombstoneMap.get(t.id);
-    if (!existing || t.deletedAt < existing.deletedAt) {
+    if (
+      !existing ||
+      tombstoneScore(t) > tombstoneScore(existing) ||
+      (tombstoneScore(t) === tombstoneScore(existing) && t.deletedAt < existing.deletedAt)
+    ) {
       tombstoneMap.set(t.id, t);
     }
   }

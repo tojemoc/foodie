@@ -7,6 +7,7 @@ import {
   parseFlexibleDate,
   parseInventoryCsv,
   parseLeadingQuantity,
+  parseTrailingMeasure,
   splitCsvRecords,
 } from '../src/items/csvImport.ts';
 
@@ -32,6 +33,25 @@ describe('parseLeadingQuantity', () => {
     assert.deepEqual(parseLeadingQuantity('2x oatly'), { name: 'oatly', quantity: 2 });
     assert.deepEqual(parseLeadingQuantity('0x slaný popcorn'), { name: 'slaný popcorn', quantity: 0 });
     assert.deepEqual(parseLeadingQuantity('soľ'), { name: 'soľ' });
+  });
+});
+
+describe('parseTrailingMeasure', () => {
+  it('extracts a trailing pack size from the name', () => {
+    assert.deepEqual(parseTrailingMeasure('múka hladká 1 kg'), {
+      name: 'múka hladká', quantity: 1, unit: 'kg', raw: '1 kg',
+    });
+    assert.deepEqual(parseTrailingMeasure('oatly 1l'), {
+      name: 'oatly', quantity: 1, unit: 'l', raw: '1l',
+    });
+    assert.deepEqual(parseTrailingMeasure('syr 250g'), {
+      name: 'syr', quantity: 250, unit: 'g', raw: '250g',
+    });
+  });
+
+  it('leaves names without a unit alone', () => {
+    assert.deepEqual(parseTrailingMeasure('pizza 4'), { name: 'pizza 4' });
+    assert.deepEqual(parseTrailingMeasure('1l'), { name: '1l' });
   });
 });
 
@@ -68,6 +88,32 @@ describe('parseInventoryCsv', () => {
 
     const cellar = rows.find(r => r.name === 'unknownloc item');
     assert.equal(cellar?.placement, undefined);
+  });
+
+  it('parses pack sizes glued into the name column', () => {
+    const csv = [
+      'jedlo,koľko,miesto,dátum',
+      'múka hladká 1 kg,,pantry,',
+      '2x jogurt 250g,,fridge,',
+      'syr 200g,2 ks,fridge,',
+    ].join('\n');
+    const { rows } = parseInventoryCsv(csv);
+
+    const flour = rows.find(r => r.name === 'múka hladká');
+    assert.equal(flour?.quantity, 1);
+    assert.equal(flour?.unit, 'kg');
+
+    // "2x jogurt 250g" = 2 packs of 250 g — per-pack size goes to notes.
+    const yogurt = rows.find(r => r.name === 'jogurt');
+    assert.equal(yogurt?.quantity, 2);
+    assert.equal(yogurt?.unit, undefined);
+    assert.match(yogurt?.notes ?? '', /250g/);
+
+    // Qty cell wins the unit; the name measure lands in notes.
+    const cheese = rows.find(r => r.name === 'syr');
+    assert.equal(cheese?.quantity, 2);
+    assert.equal(cheese?.unit, 'ks');
+    assert.match(cheese?.notes ?? '', /200g/);
   });
 
   it('keeps quoted fields that contain newlines as one record', () => {

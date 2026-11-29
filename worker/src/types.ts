@@ -90,6 +90,12 @@ export type Card = Item;
 export interface Tombstone {
   id:        string;
   deletedAt: string;
+  /** Deleted item snapshot — powers client Trash screens (optional; old clients omit it). */
+  item?:     Item;
+  /** Snapshot was restored under a new item id; the tombstone stays so the old id stays dead. */
+  restoredAt?: string;
+  /** "Delete forever" — snapshot stripped; outranks snapshot copies on merge. */
+  purged?:   boolean;
 }
 
 // ── Worker env bindings ───────────────────────────────────────────────────────

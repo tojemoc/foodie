@@ -359,7 +359,7 @@ export async function saveItem(): Promise<void> {
   if (editMode && currentItemId) {
     const existing = getItems().find(c => c.id === currentItemId);
     if (existing) {
-      updateItem(touchItem({ ...existing, name, productName: name, brand, number, format, category, placement, notes, expiryDate, color: existing.color || COLORS[0]!, emoji: placementEmoji(placement) }));
+      updateItem(touchItem({ ...existing, name, productName: name, brand, number, format, category, placement, notes: existing.notes, expiryDate, color: existing.color || COLORS[0]!, emoji: placementEmoji(placement) }));
       showToast('Item updated!');
     }
   } else {

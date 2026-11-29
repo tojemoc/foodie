@@ -30,8 +30,9 @@ export function updateItem(updated: Item): void {
 }
 
 export function removeItem(id: string): void {
+  const victim = _items.find((c) => c.id === id);
   _items = _items.filter((c) => c.id !== id);
-  addTombstone(id);
+  addTombstone(id, victim);
   persistItems();
 }
 
@@ -44,9 +45,9 @@ export function setTombstones(tombstones: Tombstone[]): void {
   persistTombstones();
 }
 
-function addTombstone(id: string): void {
+function addTombstone(id: string, item?: Item): void {
   _tombstones = _tombstones.filter((t) => t.id !== id);
-  _tombstones.push({ id, deletedAt: new Date().toISOString() });
+  _tombstones.push({ id, deletedAt: new Date().toISOString(), ...(item ? { item } : {}) });
   persistTombstones();
 }
 

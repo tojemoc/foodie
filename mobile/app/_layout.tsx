@@ -8,6 +8,7 @@ import { useEffect } from 'react';
 import { StatusBar } from 'expo-status-bar';
 import 'react-native-reanimated';
 import { SessionProvider } from '../src/auth/session';
+import { loadPlaces } from '../src/items/places';
 import { colors } from '../src/theme/colors';
 
 export { ErrorBoundary } from 'expo-router';
@@ -28,6 +29,7 @@ const navTheme = {
 
 export default function RootLayout() {
   useEffect(() => {
+    void loadPlaces();
     void SplashScreen.hideAsync();
   }, []);
 
@@ -40,6 +42,7 @@ export default function RootLayout() {
           <Stack.Screen name="auth/index" options={{ title: 'Sign in', presentation: 'modal' }} />
           <Stack.Screen name="auth/verify" options={{ title: 'Verify link' }} />
           <Stack.Screen name="item/[id]" options={{ title: 'Item' }} />
+          <Stack.Screen name="trash" options={{ title: 'Trash' }} />
           <Stack.Screen name="+not-found" />
         </Stack>
       </ThemeProvider>

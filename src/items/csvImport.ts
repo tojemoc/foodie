@@ -123,6 +123,7 @@ export function parseInventoryCsv(text: string): CsvImportResult {
       skipped++;
       continue;
     }
+    const measure = parseTrailingMeasure(parsedName.name);
 
     const qtyCell = (cols[idxQty] ?? '').trim();
     const placeCell = (cols[idxPlace] ?? '').trim();
@@ -146,17 +147,24 @@ export function parseInventoryCsv(text: string): CsvImportResult {
     const unitFromQty = qtyCell.match(
       /^([\d.,]+)\s*(g|kg|ml|l|ks|cloves|clove)?$/i,
     );
-    const quantity = parsedName.quantity
+    const explicitQty = parsedName.quantity
       ?? (unitFromQty ? Number(unitFromQty[1]!.replace(',', '.')) : undefined);
-    const unit = unitFromQty?.[2]?.toLowerCase();
+    const quantity = explicitQty ?? measure.quantity;
+    // The name measure's unit only counts when the measure is the quantity —
+    // "2x jogurt 250g" is 2 packs of 250 g, not 2 g, so it lands in notes.
+    const unit = unitFromQty?.[2]?.toLowerCase()
+      ?? (explicitQty === undefined ? measure.unit : undefined);
+    if (measure.unit && measure.unit !== unit && measure.raw) {
+      noteParts.push(measure.raw);
+    }
 
     let placement = normalizePlacement(placeCell);
     if (!placement) {
-      placement = inferPlacementFromName(parsedName.name);
+      placement = inferPlacementFromName(measure.name);
     }
 
     rows.push({
-      name: parsedName.name,
+      name: measure.name,
       quantity: Number.isFinite(quantity as number) ? quantity : undefined,
       unit: unit || undefined,
       notes: noteParts.join(' · '),
@@ -206,6 +214,27 @@ export function parseLeadingQuantity(raw: string): { name: string; quantity?: nu
   const m = /^(\d+)\s*x\s+(.+)$/i.exec(raw.trim());
   if (!m) return { name: raw.trim() };
   return { name: m[2]!.trim(), quantity: Number(m[1]) };
+}
+
+/**
+ * Trailing pack size glued to the name: "múka hladká 1 kg", "oatly 1l" →
+ * name + measure. `raw` is the matched text so the caller can keep it in notes
+ * when the qty cell supplies a different unit.
+ */
+export function parseTrailingMeasure(raw: string): {
+  name: string;
+  quantity?: number;
+  unit?: string;
+  raw?: string;
+} {
+  const m = /^(.*?)[\s,]+(\d+(?:[.,]\d+)?)\s*(g|kg|ml|l|ks|cloves|clove)$/i.exec(raw.trim());
+  if (!m || !m[1]!.trim()) return { name: raw.trim() };
+  return {
+    name: m[1]!.trim(),
+    quantity: Number(m[2]!.replace(',', '.')),
+    unit: m[3]!.toLowerCase(),
+    raw: m[0].slice(m[1]!.length).trim(),
+  };
 }
 
 function isValidYmd(year: number, month: number, day: number): boolean {

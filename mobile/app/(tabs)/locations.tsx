@@ -1,75 +1,181 @@
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { useRouter } from 'expo-router';
-import { getItems, subscribe } from '../../src/items/store';
-import { DEFAULT_PLACEMENTS, placementLabel } from '../../src/items/types';
-import { colors, spacing } from '../../src/theme/colors';
 import { useEffect, useState } from 'react';
+import {
+  Alert,
+  Modal,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import { Button } from '../../src/components/Button';
+import { getItems, subscribe } from '../../src/items/store';
+import {
+  deletePlace,
+  getPlaces,
+  isDefaultPlace,
+  savePlace,
+  subscribePlaces,
+} from '../../src/items/places';
+import { pushToRemote } from '../../src/items/sync';
+import { placementLabel, type Place } from '../../src/items/types';
+import { colors, spacing } from '../../src/theme/colors';
 
-function placeEmoji(name: string): string {
-  const p = name.toLowerCase();
-  if (p.includes('fridge')) return '🧊';
-  if (p.includes('freezer')) return '❄️';
-  if (p.includes('cupboard') || p.includes('pantry')) return '🗄️';
-  if (p.includes('storage')) return '📦';
-  if (p.includes('fruit')) return '🍎';
-  if (p.includes('counter')) return '🏠';
-  if (p === 'unplaced') return '❓';
-  return '📍';
+interface Draft {
+  id?: string;
+  name: string;
+  emoji: string;
 }
 
-export default function LocationsScreen() {
-  const router = useRouter();
-  const [counts, setCounts] = useState<Record<string, number>>({});
+export default function PlacesScreen() {
+  const [, setTick] = useState(0);
+  const [draft, setDraft] = useState<Draft | null>(null);
 
-  useEffect(() => {
-    const recompute = () => {
-      const next: Record<string, number> = {};
-      for (const p of DEFAULT_PLACEMENTS) next[p.name] = 0;
-      for (const c of getItems()) {
-        const key = placementLabel(c.placement);
-        next[key] = (next[key] ?? 0) + 1;
-      }
-      setCounts(next);
-    };
-    recompute();
-    return subscribe(recompute);
-  }, []);
+  useEffect(() => subscribe(() => setTick((t) => t + 1)), []);
+  useEffect(() => subscribePlaces(() => setTick((t) => t + 1)), []);
 
-  const names = [
-    ...DEFAULT_PLACEMENTS.map((p) => p.name),
-    ...Object.keys(counts)
-      .filter((n) => !DEFAULT_PLACEMENTS.some((p) => p.name === n))
-      .sort(),
-  ];
+  const places = getPlaces();
+  const placeNames = new Set(places.map((p) => p.name.toLowerCase()));
+  const counts: Record<string, number> = {};
+  for (const c of getItems()) {
+    const key = placementLabel(c.placement);
+    counts[key] = (counts[key] ?? 0) + 1;
+  }
+  // Free-text placements on items that no saved place claims — offer to adopt them.
+  const strays = Object.keys(counts)
+    .filter((n) => n !== 'Unplaced' && !placeNames.has(n.toLowerCase()))
+    .sort();
+
+  const save = () => {
+    if (!draft?.name.trim()) return;
+    const touchedItems = savePlace(draft);
+    if (touchedItems) void pushToRemote();
+    setDraft(null);
+  };
+
+  const remove = () => {
+    if (!draft?.id) return;
+    Alert.alert(
+      'Delete place?',
+      `"${draft.name}" is removed from the picker — items keep their current text and show as unsaved.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete',
+          style: 'destructive',
+          onPress: () => {
+            deletePlace(draft.id!);
+            setDraft(null);
+          },
+        },
+      ],
+    );
+  };
+
+  const countFor = (p: Place) => counts[p.name] ?? 0;
 
   return (
     <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
-      <Text style={styles.lead}>Tap a place to see its items.</Text>
-      {names.map((name) => (
+      <Text style={styles.lead}>
+        Tap a place to rename it or change its icon. Renames update your items.
+      </Text>
+      {places.map((p) => (
         <Pressable
-          key={name}
+          key={p.id}
           style={({ pressed }) => [styles.row, pressed && styles.pressed]}
-          onPress={() => router.push({ pathname: '/', params: { placement: name } })}
+          onPress={() => setDraft({ id: p.id, name: p.name, emoji: p.emoji })}
           accessibilityRole="button"
         >
-          <Text style={styles.emoji}>{placeEmoji(name)}</Text>
+          <Text style={styles.emoji}>{p.emoji}</Text>
           <View style={styles.meta}>
-            <Text style={styles.name}>{name}</Text>
+            <Text style={styles.name}>{p.name}</Text>
             <Text style={styles.muted}>
-              {counts[name] ?? 0} {counts[name] === 1 ? 'item' : 'items'}
+              {countFor(p)} {countFor(p) === 1 ? 'item' : 'items'}
             </Text>
           </View>
-          <Text style={styles.chevron}>›</Text>
+          <Text style={styles.chevron}>✏️</Text>
         </Pressable>
       ))}
+
+      {strays.length > 0 && (
+        <>
+          <Text style={styles.section}>Used by items, not saved</Text>
+          {strays.map((name) => (
+            <Pressable
+              key={name}
+              style={({ pressed }) => [styles.row, pressed && styles.pressed]}
+              onPress={() => setDraft({ name, emoji: '' })}
+              accessibilityRole="button"
+            >
+              <Text style={styles.emoji}>📍</Text>
+              <View style={styles.meta}>
+                <Text style={styles.name}>{name}</Text>
+                <Text style={styles.muted}>
+                  {counts[name]} {counts[name] === 1 ? 'item' : 'items'} · tap to save as a place
+                </Text>
+              </View>
+              <Text style={styles.chevron}>＋</Text>
+            </Pressable>
+          ))}
+        </>
+      )}
+
+      <Button
+        title="New place"
+        variant="secondary"
+        onPress={() => setDraft({ name: '', emoji: '' })}
+      />
+
+      <Modal
+        visible={draft !== null}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setDraft(null)}
+      >
+        <View style={styles.backdrop}>
+          <View style={styles.sheet}>
+            <Text style={styles.sheetTitle}>
+              {draft?.id ? 'Edit place' : 'New place'}
+            </Text>
+            <TextInput
+              style={styles.input}
+              value={draft?.name ?? ''}
+              onChangeText={(t) => setDraft((d) => (d ? { ...d, name: t } : d))}
+              placeholder="Place name (e.g. Cellar)"
+              placeholderTextColor={colors.textMuted}
+              autoFocus
+            />
+            <TextInput
+              style={styles.input}
+              value={draft?.emoji ?? ''}
+              onChangeText={(t) => setDraft((d) => (d ? { ...d, emoji: t } : d))}
+              placeholder="Icon — one emoji (e.g. 🫙)"
+              placeholderTextColor={colors.textMuted}
+            />
+            <Button title="Save" onPress={save} disabled={!draft?.name.trim()} />
+            {draft?.id && !isDefaultPlace(draft.id) && (
+              <Button title="Delete place" variant="danger" onPress={remove} />
+            )}
+            <Button title="Cancel" variant="ghost" onPress={() => setDraft(null)} />
+          </View>
+        </View>
+      </Modal>
     </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.bg },
-  content: { padding: spacing.md, gap: spacing.sm },
+  content: { padding: spacing.md, gap: spacing.sm, paddingBottom: 48 },
   lead: { color: colors.textMuted, marginBottom: spacing.md },
+  section: {
+    color: colors.textMuted,
+    fontWeight: '700',
+    fontSize: 13,
+    textTransform: 'uppercase',
+    marginTop: spacing.md,
+  },
   row: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -85,5 +191,29 @@ const styles = StyleSheet.create({
   meta: { flex: 1 },
   name: { color: colors.text, fontWeight: '700', fontSize: 16 },
   muted: { color: colors.textMuted, marginTop: 2 },
-  chevron: { color: colors.textMuted, fontSize: 24 },
+  chevron: { fontSize: 18 },
+  backdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.6)',
+    justifyContent: 'center',
+    padding: spacing.lg,
+  },
+  sheet: {
+    backgroundColor: colors.bgElevated,
+    borderRadius: 16,
+    padding: spacing.lg,
+    gap: spacing.sm,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  sheetTitle: { color: colors.text, fontWeight: '700', fontSize: 18 },
+  input: {
+    backgroundColor: colors.bg,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: 12,
+    color: colors.text,
+    paddingHorizontal: spacing.md,
+    paddingVertical: 12,
+  },
 });

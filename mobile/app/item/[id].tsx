@@ -10,12 +10,10 @@ import {
   getExpiryStatus,
   parseDateInput,
   placementLabel,
-  DEFAULT_PLACEMENTS,
   type Item,
 } from '../../src/items/types';
+import { getPlaces, subscribePlaces } from '../../src/items/places';
 import { colors, spacing } from '../../src/theme/colors';
-
-const defaultPlacementNames = new Set<string>(DEFAULT_PLACEMENTS.map((p) => p.name));
 
 export default function ItemDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -29,7 +27,13 @@ export default function ItemDetailScreen() {
   const [expiryDate, setExpiryDate] = useState('');
   const [placement, setPlacement] = useState('');
   const [customPlace, setCustomPlace] = useState('');
+  const [notes, setNotes] = useState('');
   const [statusMsg, setStatusMsg] = useState('');
+  const [, setPlacesTick] = useState(0);
+  const places = getPlaces();
+  const placeNames = new Set(places.map((p) => p.name));
+
+  useEffect(() => subscribePlaces(() => setPlacesTick((t) => t + 1)), []);
 
   useEffect(() => {
     const refresh = () => setItem(getItems().find((c) => c.id === id));
@@ -48,6 +52,7 @@ export default function ItemDetailScreen() {
     unit: string;
     expiry: string;
     place: string;
+    notes: string;
   } | null>(null);
   useEffect(() => {
     if (!item || seeded.current?.id === item.id) return;
@@ -59,12 +64,14 @@ export default function ItemDetailScreen() {
       unit: item.unit ?? '',
       expiry: item.expiryDate ?? '',
       place,
+      notes: item.notes,
     };
     setName(seeded.current.name);
     setQuantity(seeded.current.quantity);
     setUnit(seeded.current.unit);
+    setNotes(seeded.current.notes);
     setExpiryDate(item.expiryDate ? formatEuDate(item.expiryDate) : '');
-    if (defaultPlacementNames.has(place)) setPlacement(place);
+    if (placeNames.has(place)) setPlacement(place);
     else if (place) setCustomPlace(place);
   }, [item]);
 
@@ -111,6 +118,7 @@ export default function ItemDetailScreen() {
     if (!s || unit.trim() !== s.unit.trim()) patch.unit = unit.trim() || undefined;
     if (!s || exp !== s.expiry) patch.expiryDate = exp || undefined;
     if (!s || place !== s.place) patch.placement = place || undefined;
+    if (!s || notes.trim() !== s.notes.trim()) patch.notes = notes.trim();
     if (!Object.keys(patch).length) {
       router.back(); // nothing changed — don't touch updatedAt or push
       return;
@@ -184,7 +192,7 @@ export default function ItemDetailScreen() {
 
       <SectionTitle>Placement</SectionTitle>
       <View style={styles.chips}>
-        {DEFAULT_PLACEMENTS.map((p) => (
+        {places.map((p) => (
           <Pressable
             key={p.id}
             onPress={() => {
@@ -207,7 +215,16 @@ export default function ItemDetailScreen() {
         placeholderTextColor={colors.textMuted}
       />
 
-      {!!item.notes && <Text style={styles.notes}>{item.notes}</Text>}
+      <SectionTitle>Notes</SectionTitle>
+      <TextInput
+        style={[styles.input, styles.notesInput]}
+        value={notes}
+        onChangeText={setNotes}
+        placeholder="Notes (e.g. opened 20.9.2026)"
+        placeholderTextColor={colors.textMuted}
+        multiline
+      />
+
       {!!statusMsg && <Text style={styles.status}>{statusMsg}</Text>}
 
       <Button title="Save changes" onPress={save} />
@@ -232,7 +249,7 @@ const styles = StyleSheet.create({
   emoji: { fontSize: 48 },
   meta: { color: colors.textMuted, fontSize: 14 },
   muted: { color: colors.textMuted },
-  notes: { color: colors.textMuted, marginVertical: spacing.sm },
+  notesInput: { minHeight: 72, textAlignVertical: 'top' },
   status: { color: colors.warning },
   input: {
     backgroundColor: colors.bgElevated,

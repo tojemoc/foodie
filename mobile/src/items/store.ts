@@ -90,16 +90,59 @@ export function updateItem(updated: Item): void {
 }
 
 export function removeItem(id: string): void {
+  const victim = _items.find((c) => c.id === id);
   _items = _items.filter((c) => c.id !== id);
-  addTombstone(id);
+  addTombstone(id, victim);
   void persistItems();
   notify();
 }
 
-function addTombstone(id: string): void {
+function addTombstone(id: string, item?: Item): void {
   _tombstones = _tombstones.filter((t) => t.id !== id);
-  _tombstones.push({ id, deletedAt: new Date().toISOString() });
+  _tombstones.push({
+    id,
+    deletedAt: new Date().toISOString(),
+    ...(item ? { item } : {}),
+  });
   void persistTombstones();
+}
+
+function newItemId(): string {
+  return (
+    globalThis.crypto?.randomUUID?.() ??
+    `local-${Date.now()}-${Math.random().toString(36).slice(2)}`
+  );
+}
+
+/**
+ * Restore a trashed item under a FRESH id. The old id's tombstone must survive
+ * (the Worker union-merges tombstones), so reusing it would just re-delete the
+ * item on the next sync.
+ */
+export function restoreTombstone(id: string): boolean {
+  const t = _tombstones.find((t) => t.id === id);
+  if (!t?.item || t.restoredAt || t.purged) return false;
+  const now = new Date().toISOString();
+  _items = [
+    { ...t.item, id: newItemId(), createdAt: now, updatedAt: now },
+    ..._items,
+  ];
+  _tombstones = _tombstones.map((x) =>
+    x.id === id ? { ...x, restoredAt: now } : x,
+  );
+  void persistItems();
+  void persistTombstones();
+  notify();
+  return true;
+}
+
+/** "Delete forever" — strip the snapshot; the bare tombstone keeps the id dead. */
+export function purgeTombstone(id: string): void {
+  _tombstones = _tombstones.map((t) =>
+    t.id === id ? { id: t.id, deletedAt: t.deletedAt, purged: true } : t,
+  );
+  void persistTombstones();
+  notify();
 }
 
 export async function loadFromStorage(): Promise<Item[]> {
@@ -173,7 +216,7 @@ export function makeItem(
   const now = new Date().toISOString();
   return {
     ...partial,
-    id: globalThis.crypto?.randomUUID?.() ?? `local-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+    id: newItemId(),
     createdAt: now,
     updatedAt: now,
   };

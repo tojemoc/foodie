@@ -227,12 +227,27 @@ export async function getItems(env: Env, userId: string): Promise<Item[] | null>
 
 const TOMBSTONE_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 
-/** Merge by earliest deletedAt (same rule as item POST handlers). */
+/**
+ * Trash metadata outranks a bare id: a snapshot copy must not overwrite a
+ * restore/purge marker, and a snapshot survives a plain tombstone.
+ * (Same rule the mobile / PWA merges use.)
+ */
+function tombstoneScore(t: Tombstone): number {
+  return t.purged ? 3 : t.restoredAt ? 2 : t.item ? 1 : 0;
+}
+
+/** Merge by earliest deletedAt, richer tombstone first (same rule as item POST handlers). */
 export function mergeTombstones(a: Tombstone[], b: Tombstone[]): Tombstone[] {
   const map = new Map<string, Tombstone>();
   for (const t of [...a, ...b]) {
     const ex = map.get(t.id);
-    if (!ex || t.deletedAt < ex.deletedAt) map.set(t.id, t);
+    if (
+      !ex ||
+      tombstoneScore(t) > tombstoneScore(ex) ||
+      (tombstoneScore(t) === tombstoneScore(ex) && t.deletedAt < ex.deletedAt)
+    ) {
+      map.set(t.id, t);
+    }
   }
   return Array.from(map.values());
 }

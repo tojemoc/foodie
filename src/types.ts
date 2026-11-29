@@ -24,6 +24,12 @@ export type Card = Item;
 export interface Tombstone {
   id:        string; // item id
   deletedAt: string; // ISO timestamp
+  /** Deleted item snapshot — lets Trash screens restore within the tombstone's 30-day life. */
+  item?:     Item;
+  /** Snapshot was restored under a new item id; the tombstone stays so the old id stays dead. */
+  restoredAt?: string;
+  /** "Delete forever" — snapshot stripped; outranks snapshot copies on merge. */
+  purged?:   boolean;
 }
 
 export interface Session {

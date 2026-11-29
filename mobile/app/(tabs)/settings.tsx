@@ -353,6 +353,11 @@ export default function SettingsScreen() {
       />
 
       <SectionTitle>Data</SectionTitle>
+      <Button
+        title="Trash — restore deleted items"
+        variant="secondary"
+        onPress={() => router.push('/trash')}
+      />
       <Button title="Import inventúra CSV" loading={busy} onPress={() => void onImportCsv()} />
       <Text style={styles.muted}>
         CSV columns: jedlo, koľko, miesto, dátum — e.g. 2x oatly,1 l,pantry,6.6.2027
