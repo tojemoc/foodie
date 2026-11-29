@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   FlatList,
+  Linking,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -9,12 +10,14 @@ import {
   View,
 } from 'react-native';
 import { Link, useLocalSearchParams, useRouter } from 'expo-router';
+import Constants from 'expo-constants';
 import { ItemCard } from '../../src/components/ItemCard';
 import { SyncBadge } from '../../src/components/SyncBadge';
 import { getItems, subscribe } from '../../src/items/store';
 import type { Item } from '../../src/items/types';
 import { DEFAULT_PLACEMENTS, getExpiryStatus, placementLabel } from '../../src/items/types';
 import { useSession } from '../../src/auth/session';
+import { checkForUpdate, type UpdateInfo } from '../../src/updates/check';
 import { colors, spacing } from '../../src/theme/colors';
 
 type Filter = 'all' | 'expiring' | 'expired';
@@ -31,8 +34,13 @@ export default function InventoryScreen() {
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<Filter>('all');
   const [place, setPlace] = useState('all');
+  const [update, setUpdate] = useState<UpdateInfo | null>(null);
 
   useEffect(() => subscribe(() => setItemsState(getItems())), []);
+  useEffect(() => {
+    const current = Constants.expoConfig?.version ?? Constants.nativeAppVersion;
+    if (current) void checkForUpdate(current).then(setUpdate);
+  }, []);
   useEffect(() => {
     if (params.placement) setPlace(params.placement);
   }, [params.placement]);
@@ -101,6 +109,15 @@ export default function InventoryScreen() {
           <Text style={styles.muted}>{session.username}</Text>
         )}
       </View>
+
+      {update && (
+        <Pressable
+          style={styles.updateBanner}
+          onPress={() => void Linking.openURL(update.url)}
+        >
+          <Text style={styles.updateText}>Update available — v{update.version}</Text>
+        </Pressable>
+      )}
 
       <TextInput
         value={query}
@@ -178,6 +195,16 @@ const styles = StyleSheet.create({
     paddingVertical: spacing.sm,
   },
   link: { color: colors.accent, fontWeight: '700' },
+  updateBanner: {
+    backgroundColor: colors.accentDim,
+    borderWidth: 1,
+    borderColor: colors.accent,
+    borderRadius: 12,
+    paddingVertical: 10,
+    paddingHorizontal: spacing.md,
+    marginBottom: spacing.sm,
+  },
+  updateText: { color: colors.text, fontWeight: '700', textAlign: 'center' },
   muted: { color: colors.textMuted },
   search: {
     backgroundColor: colors.bgElevated,
