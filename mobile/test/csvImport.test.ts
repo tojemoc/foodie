@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, it } from 'node:test';
 import {
+  csvImportDedupeKey,
   parseFlexibleDate,
   parseInventoryCsv,
   parseLeadingQuantity,
@@ -114,6 +115,17 @@ describe('parseInventoryCsv', () => {
     assert.equal(cheese?.quantity, 2);
     assert.equal(cheese?.unit, 'ks');
     assert.match(cheese?.notes ?? '', /200g/);
+  });
+
+  it('keeps different pack sizes distinct in the dedupe key', () => {
+    assert.notEqual(
+      csvImportDedupeKey({ name: 'oatly', quantity: 1, unit: 'l' }),
+      csvImportDedupeKey({ name: 'oatly', quantity: 2, unit: 'l' }),
+    );
+    assert.equal(
+      csvImportDedupeKey({ name: 'oatly', quantity: 1, unit: 'l' }),
+      csvImportDedupeKey({ name: 'Oatly', quantity: 1, unit: 'L' }),
+    );
   });
 
   it('keeps quoted fields that contain newlines as one record', () => {

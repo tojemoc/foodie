@@ -73,7 +73,7 @@ export default function PlacesScreen() {
     );
   };
 
-  const countFor = (p: Place) => counts[p.name] ?? 0;
+  const countFor = (p: Place) => counts[placementLabel(p.name)] ?? 0;
 
   return (
     <ScrollView style={styles.screen} contentContainerStyle={styles.content}>

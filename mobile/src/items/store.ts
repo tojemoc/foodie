@@ -7,7 +7,7 @@ const ANON_TOMBSTONE_KEY = 'foodie_v3_tombstones:anon';
 const LEGACY_ITEMS_KEY = 'foodie_v3_items';
 const LEGACY_CARDS_KEY = 'foodie_v3_cards';
 const LEGACY_TOMBSTONE_KEY = 'foodie_v3_tombstones';
-const TOMBSTONE_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+export const TOMBSTONE_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 
 export type StorageNamespace =
   | { kind: 'anonymous' }
@@ -117,21 +117,27 @@ function newItemId(): string {
 /**
  * Restore a trashed item under a FRESH id. The old id's tombstone must survive
  * (the Worker union-merges tombstones), so reusing it would just re-delete the
- * item on the next sync.
+ * item on the next sync. The item write is awaited BEFORE the tombstone is
+ * flagged restored — a failed write leaves the entry restorable instead of
+ * losing the item. Rejects on persistence failure.
  */
-export function restoreTombstone(id: string): boolean {
+export async function restoreTombstone(id: string): Promise<boolean> {
   const t = _tombstones.find((t) => t.id === id);
   if (!t?.item || t.restoredAt || t.purged) return false;
+  if (Date.now() - new Date(t.deletedAt).getTime() >= TOMBSTONE_MAX_AGE_MS) {
+    return false;
+  }
   const now = new Date().toISOString();
-  _items = [
+  const nextItems = [
     { ...t.item, id: newItemId(), createdAt: now, updatedAt: now },
     ..._items,
   ];
+  await AsyncStorage.setItem(itemsKey(_namespace), JSON.stringify(nextItems));
+  _items = nextItems;
   _tombstones = _tombstones.map((x) =>
     x.id === id ? { ...x, restoredAt: now } : x,
   );
-  void persistItems();
-  void persistTombstones();
+  await persistTombstones();
   notify();
   return true;
 }

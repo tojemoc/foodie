@@ -156,7 +156,9 @@ export function parseInventoryCsv(text: string): CsvImportResult {
     // "2x jogurt 250g" is 2 packs of 250 g, not 2 g, so it lands in notes.
     const unit = unitFromQty?.[2]?.toLowerCase()
       ?? (explicitQty === undefined ? measure.unit : undefined);
-    if (measure.unit && measure.unit !== unit && measure.raw) {
+    // An explicit quantity replaces the name measure — keep the pack size in
+    // notes even when units match ("2x oatly 1l" is 2 packs of 1 l).
+    if (explicitQty !== undefined && measure.raw) {
       noteParts.push(measure.raw);
     }
 
@@ -293,15 +295,19 @@ function inferPlacementFromName(name: string): string | undefined {
   return undefined;
 }
 
-/** Dedup key: name + placement + expiryDate (case-insensitive name/placement). */
+/** Dedup key: name + placement + expiryDate + pack size (case-insensitive name/placement). */
 export function csvImportDedupeKey(row: {
   name: string;
   placement?: string;
   expiryDate?: string;
+  quantity?: number;
+  unit?: string;
 }): string {
   return [
     row.name.trim().toLowerCase(),
     (row.placement ?? '').trim().toLowerCase(),
     row.expiryDate ?? '',
+    row.quantity ?? '',
+    (row.unit ?? '').trim().toLowerCase(),
   ].join('|');
 }

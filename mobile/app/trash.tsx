@@ -7,13 +7,14 @@ import {
   purgeTombstone,
   restoreTombstone,
   subscribe,
+  TOMBSTONE_MAX_AGE_MS,
 } from '../src/items/store';
 import { pushToRemote } from '../src/items/sync';
 import { placementLabel, type Tombstone } from '../src/items/types';
 import { colors, spacing } from '../src/theme/colors';
 
 const DAY_MS = 86_400_000;
-const KEEP_DAYS = 30;
+const KEEP_DAYS = TOMBSTONE_MAX_AGE_MS / DAY_MS;
 
 function daysAgo(iso: string): number {
   return Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / DAY_MS));
@@ -25,11 +26,20 @@ export default function TrashScreen() {
   useEffect(() => subscribe(() => setTick((t) => t + 1)), []);
 
   const entries = getTombstones()
-    .filter((t) => t.item && !t.restoredAt && !t.purged)
+    .filter(
+      (t) =>
+        t.item && !t.restoredAt && !t.purged && daysAgo(t.deletedAt) < KEEP_DAYS,
+    )
     .sort((a, b) => b.deletedAt.localeCompare(a.deletedAt));
 
   const restore = (t: Tombstone) => {
-    if (restoreTombstone(t.id)) void pushToRemote();
+    void restoreTombstone(t.id)
+      .then((ok) => {
+        if (ok) void pushToRemote();
+      })
+      .catch(() =>
+        Alert.alert('Restore failed', 'Could not save the item — try again.'),
+      );
   };
 
   const purge = (t: Tombstone) => {

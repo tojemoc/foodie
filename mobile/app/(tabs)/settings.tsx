@@ -217,6 +217,8 @@ export default function SettingsScreen() {
             name: c.productName || c.name,
             placement: c.placement,
             expiryDate: c.expiryDate,
+            quantity: c.quantity,
+            unit: c.unit,
           }),
         ),
       );

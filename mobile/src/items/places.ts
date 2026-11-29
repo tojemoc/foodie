@@ -8,6 +8,9 @@ const DEFAULT_EMOJI = '📍';
 // shortcut: places are per-device (AsyncStorage), not synced — sync via the
 // Worker once places need to roam across devices.
 let _places: Place[] | null = null;
+/** Bumped on every edit — an in-flight loadPlaces() read is dropped if it
+ *  resolves after an edit, instead of overwriting it with stale data. */
+let _editGen = 0;
 const listeners = new Set<() => void>();
 
 function notify(): void {
@@ -29,11 +32,12 @@ export function isDefaultPlace(id: string): boolean {
 }
 
 export async function loadPlaces(): Promise<void> {
+  const gen = _editGen;
   try {
     const raw = await AsyncStorage.getItem(PLACES_KEY);
-    _places = raw ? (JSON.parse(raw) as Place[]) : null;
+    if (gen === _editGen && raw) _places = JSON.parse(raw) as Place[];
   } catch {
-    _places = null;
+    // keep in-memory edits — a failed read must not wipe them
   }
   setPlaceRegistry(getPlaces());
   notify();
@@ -71,8 +75,14 @@ export function savePlace(input: { id?: string; name: string; emoji: string }): 
     places[idx] = { ...prev, name, emoji };
     _places = places;
     if (prev.name !== name) {
+      const prevKey = prev.name.toLowerCase();
       for (const c of getItems()) {
-        if (c.placement === prev.id || c.placement === prev.name) {
+        // Case-insensitive name match — adopted free-text placements
+        // ("cellar" → place "Cellar") must stay associated through a rename.
+        if (
+          c.placement === prev.id ||
+          c.placement?.toLowerCase() === prevKey
+        ) {
           updateItem(touchItem({ ...c, placement: name }));
           touchedItems = true;
         }
@@ -82,6 +92,7 @@ export function savePlace(input: { id?: string; name: string; emoji: string }): 
     places.push({ id: newPlaceId(), name, emoji });
     _places = places;
   }
+  _editGen += 1;
   persist();
   return touchedItems;
 }
@@ -90,5 +101,6 @@ export function savePlace(input: { id?: string; name: string; emoji: string }): 
 export function deletePlace(id: string): void {
   if (isDefaultPlace(id)) return;
   _places = getPlaces().filter((p) => p.id !== id);
+  _editGen += 1;
   persist();
 }

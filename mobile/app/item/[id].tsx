@@ -31,7 +31,6 @@ export default function ItemDetailScreen() {
   const [statusMsg, setStatusMsg] = useState('');
   const [, setPlacesTick] = useState(0);
   const places = getPlaces();
-  const placeNames = new Set(places.map((p) => p.name));
 
   useEffect(() => subscribePlaces(() => setPlacesTick((t) => t + 1)), []);
 
@@ -71,7 +70,10 @@ export default function ItemDetailScreen() {
     setUnit(seeded.current.unit);
     setNotes(seeded.current.notes);
     setExpiryDate(item.expiryDate ? formatEuDate(item.expiryDate) : '');
-    if (placeNames.has(place)) setPlacement(place);
+    const match = places.find(
+      (p) => p.id === item.placement || p.name.toLowerCase() === place.toLowerCase(),
+    );
+    if (match) setPlacement(match.name);
     else if (place) setCustomPlace(place);
   }, [item]);
 
