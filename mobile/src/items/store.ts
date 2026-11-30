@@ -156,9 +156,14 @@ export async function restoreTombstone(id: string): Promise<boolean> {
   try {
     // Writes go to the namespace captured above, and commit to memory first —
     // a concurrent inventory change during the await builds on this state
-    // instead of having its write clobber the restored item.
-    await AsyncStorage.setItem(itemsKey(ns), itemsJson);
-    await AsyncStorage.setItem(tombstoneKey(ns), tombstonesJson);
+    // instead of having its write clobber the restored item. Re-serialize at
+    // write time while this account still owns memory so a concurrent purge
+    // or sync isn't lost; after a switch the captured snapshot is correct.
+    const iJson = gen === _generation ? JSON.stringify(_items) : itemsJson;
+    await AsyncStorage.setItem(itemsKey(ns), iJson);
+    const tJson =
+      gen === _generation ? JSON.stringify(_tombstones) : tombstonesJson;
+    await AsyncStorage.setItem(tombstoneKey(ns), tJson);
   } catch (e) {
     // Failed write → stay eligible for restore. Revert only this restore's
     // changes; later, unrelated mutations survive. Skip the rollback if the

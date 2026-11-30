@@ -223,6 +223,7 @@ export default function SettingsScreen() {
             expiryDate: c.expiryDate,
             quantity: c.quantity,
             unit: c.unit,
+            packSize: c.packSize,
           }),
         ),
       );

@@ -582,6 +582,7 @@ async function importCsvText(text: string): Promise<void> {
       expiryDate: c.expiryDate,
       quantity: c.quantity,
       unit: c.unit,
+      packSize: c.packSize,
     })),
   );
   let added = 0;
