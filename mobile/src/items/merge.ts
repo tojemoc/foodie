@@ -5,6 +5,14 @@ export interface MergeResult {
   tombstones: Tombstone[];
 }
 
+/**
+ * Trash metadata outranks a bare id: a snapshot copy must not overwrite a
+ * restore/purge marker, and a snapshot survives a plain tombstone.
+ */
+function tombstoneScore(t: Tombstone): number {
+  return t.purged ? 3 : t.restoredAt ? 2 : t.item ? 1 : 0;
+}
+
 /** LWW merge with tombstones — identical rules to the Worker / PWA client. */
 export function mergeItems(
   localItems: Item[],
@@ -15,7 +23,12 @@ export function mergeItems(
   const tombstoneMap = new Map<string, Tombstone>();
   for (const t of [...remoteTombstones, ...localTombstones]) {
     const existing = tombstoneMap.get(t.id);
-    if (!existing || t.deletedAt < existing.deletedAt) {
+    if (
+      !existing ||
+      tombstoneScore(t) > tombstoneScore(existing) ||
+      (tombstoneScore(t) === tombstoneScore(existing) &&
+        t.deletedAt < existing.deletedAt)
+    ) {
       tombstoneMap.set(t.id, t);
     }
   }

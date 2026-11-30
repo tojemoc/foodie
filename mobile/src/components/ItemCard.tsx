@@ -1,6 +1,6 @@
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import type { Item } from '../items/types';
-import { daysUntilExpiry, getExpiryStatus } from '../items/types';
+import { daysUntilExpiry, getExpiryStatus, placementLabel } from '../items/types';
 import { colors, spacing } from '../theme/colors';
 
 interface Props {
@@ -47,7 +47,7 @@ export function ItemCard({ item, onPress }: Props) {
             {item.productName || item.name}
           </Text>
           <Text style={styles.sub} numberOfLines={1}>
-            {[item.placement, qty, item.brand].filter(Boolean).join(' · ') || 'Unplaced'}
+            {[item.placement && placementLabel(item.placement), qty, item.brand].filter(Boolean).join(' · ') || 'Unplaced'}
           </Text>
           <Text style={[styles.expiry, { color: statusColor }]}>{expiryLabel}</Text>
         </View>

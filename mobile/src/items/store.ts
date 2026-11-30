@@ -7,7 +7,7 @@ const ANON_TOMBSTONE_KEY = 'foodie_v3_tombstones:anon';
 const LEGACY_ITEMS_KEY = 'foodie_v3_items';
 const LEGACY_CARDS_KEY = 'foodie_v3_cards';
 const LEGACY_TOMBSTONE_KEY = 'foodie_v3_tombstones';
-const TOMBSTONE_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+export const TOMBSTONE_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 
 export type StorageNamespace =
   | { kind: 'anonymous' }
@@ -30,7 +30,12 @@ function tombstoneKey(ns: StorageNamespace): string {
     : `foodie_v3_tombstones:user:${ns.userId}`;
 }
 
+/** Bumped on every publish — loadFromStorage() uses it to avoid replacing
+ *  in-memory state that changed while its reads were in flight. */
+let _mutations = 0;
+
 function notify(): void {
+  _mutations += 1;
   for (const l of listeners) l();
 }
 
@@ -75,6 +80,7 @@ export function setItems(items: Item[]): void {
 export function setTombstones(tombstones: Tombstone[]): void {
   _tombstones = tombstones;
   void persistTombstones();
+  notify();
 }
 
 export function addItem(item: Item): void {
@@ -90,20 +96,104 @@ export function updateItem(updated: Item): void {
 }
 
 export function removeItem(id: string): void {
+  const victim = _items.find((c) => c.id === id);
   _items = _items.filter((c) => c.id !== id);
-  addTombstone(id);
+  addTombstone(id, victim);
   void persistItems();
   notify();
 }
 
-function addTombstone(id: string): void {
+function addTombstone(id: string, item?: Item): void {
   _tombstones = _tombstones.filter((t) => t.id !== id);
-  _tombstones.push({ id, deletedAt: new Date().toISOString() });
+  _tombstones.push({
+    id,
+    deletedAt: new Date().toISOString(),
+    ...(item ? { item } : {}),
+  });
   void persistTombstones();
+}
+
+function newItemId(): string {
+  return (
+    globalThis.crypto?.randomUUID?.() ??
+    `local-${Date.now()}-${Math.random().toString(36).slice(2)}`
+  );
+}
+
+/**
+ * Restore a trashed item under a FRESH id. The old id's tombstone must survive
+ * (the Worker union-merges tombstones), so reusing it would just re-delete the
+ * item on the next sync. The item write is awaited BEFORE the tombstone is
+ * flagged restored — a failed write leaves the entry restorable instead of
+ * losing the item. Rejects on persistence failure.
+ */
+export async function restoreTombstone(id: string): Promise<boolean> {
+  const ns = _namespace;
+  const gen = _generation;
+  // Synchronous up to the in-memory commit — a second restore call on the same
+  // tombstone sees restoredAt already set and bails.
+  const t = _tombstones.find((t) => t.id === id);
+  if (!t?.item || t.restoredAt || t.purged) return false;
+  if (Date.now() - new Date(t.deletedAt).getTime() >= TOMBSTONE_MAX_AGE_MS) {
+    return false;
+  }
+  const now = new Date().toISOString();
+  const restoredItem = {
+    ...t.item,
+    id: newItemId(),
+    createdAt: now,
+    updatedAt: now,
+  };
+  _items = [restoredItem, ..._items];
+  _tombstones = _tombstones.map((x) =>
+    x.id === id ? { ...x, restoredAt: now } : x,
+  );
+  // Serialize NOW — awaiting before reading the live lists again could write
+  // the next account's data into this namespace after a mid-flight switch.
+  const itemsJson = JSON.stringify(_items);
+  const tombstonesJson = JSON.stringify(_tombstones);
+  notify();
+  try {
+    // Writes go to the namespace captured above, and commit to memory first —
+    // a concurrent inventory change during the await builds on this state
+    // instead of having its write clobber the restored item. Re-serialize at
+    // write time while this account still owns memory so a concurrent purge
+    // or sync isn't lost; after a switch the captured snapshot is correct.
+    const iJson = gen === _generation ? JSON.stringify(_items) : itemsJson;
+    await AsyncStorage.setItem(itemsKey(ns), iJson);
+    const tJson =
+      gen === _generation ? JSON.stringify(_tombstones) : tombstonesJson;
+    await AsyncStorage.setItem(tombstoneKey(ns), tJson);
+  } catch (e) {
+    // Failed write → stay eligible for restore. Revert only this restore's
+    // changes; later, unrelated mutations survive. Skip the rollback if the
+    // account switched mid-flight — the new namespace owns memory now.
+    if (gen === _generation) {
+      _items = _items.filter((i) => i !== restoredItem);
+      _tombstones = _tombstones.map((x) =>
+        x.id === id && x.restoredAt === now
+          ? { ...x, restoredAt: t.restoredAt }
+          : x,
+      );
+      notify();
+    }
+    throw e;
+  }
+  return true;
+}
+
+/** "Delete forever" — strip the snapshot; the bare tombstone keeps the id dead. */
+export function purgeTombstone(id: string): void {
+  _tombstones = _tombstones.map((t) =>
+    t.id === id ? { id: t.id, deletedAt: t.deletedAt, purged: true } : t,
+  );
+  void persistTombstones();
+  notify();
 }
 
 export async function loadFromStorage(): Promise<Item[]> {
   const gen = _generation;
+  const mut = _mutations;
   const ns = _namespace;
   const iKey = itemsKey(ns);
   const tKey = tombstoneKey(ns);
@@ -147,6 +237,9 @@ export async function loadFromStorage(): Promise<Item[]> {
   }
 
   if (gen !== _generation) return _items;
+  // Mutations made while the reads were in flight are newer than the snapshot
+  // we just loaded — keep them rather than publish stale data.
+  if (mut !== _mutations) return _items;
 
   _items = nextItems;
   _tombstones = nextTombstones;
@@ -173,7 +266,7 @@ export function makeItem(
   const now = new Date().toISOString();
   return {
     ...partial,
-    id: globalThis.crypto?.randomUUID?.() ?? `local-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+    id: newItemId(),
     createdAt: now,
     updatedAt: now,
   };

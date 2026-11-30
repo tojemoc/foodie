@@ -1,7 +1,11 @@
 import type { Item }                    from '../types.js';
 import { getItems, addItem, updateItem, removeItem, makeItem, touchItem } from '../items/store.js';
 import { pushToRemote }                from '../items/sync.js';
-import { csvImportDedupeKey, parseInventoryCsv } from '../items/csvImport.js';
+import {
+  csvImportDedupeKey,
+  csvImportStoredItemKey,
+  parseInventoryCsv,
+} from '../items/csvImport.js';
 import { showToast }                   from './toast.js';
 import { isScanCameraSupported, startScan } from '../scanner/scanner.js';
 import { lookupBarcode }               from '../services/openfood.js';
@@ -359,7 +363,7 @@ export async function saveItem(): Promise<void> {
   if (editMode && currentItemId) {
     const existing = getItems().find(c => c.id === currentItemId);
     if (existing) {
-      updateItem(touchItem({ ...existing, name, productName: name, brand, number, format, category, placement, notes, expiryDate, color: existing.color || COLORS[0]!, emoji: placementEmoji(placement) }));
+      updateItem(touchItem({ ...existing, name, productName: name, brand, number, format, category, placement, notes: existing.notes, expiryDate, color: existing.color || COLORS[0]!, emoji: placementEmoji(placement) }));
       showToast('Item updated!');
     }
   } else {
@@ -572,10 +576,13 @@ async function importJsonText(text: string): Promise<void> {
 async function importCsvText(text: string): Promise<void> {
   const { rows, skipped } = parseInventoryCsv(text);
   const existingKeys = new Set(
-    getItems().map(c => csvImportDedupeKey({
+    getItems().map(c => csvImportStoredItemKey({
       name: c.productName || c.name,
       placement: c.placement,
       expiryDate: c.expiryDate,
+      quantity: c.quantity,
+      unit: c.unit,
+      packSize: c.packSize,
     })),
   );
   let added = 0;
@@ -599,6 +606,7 @@ async function importCsvText(text: string): Promise<void> {
       placement: row.placement,
       quantity: row.quantity,
       unit: row.unit,
+      packSize: row.packSize,
       color: meta.color,
       emoji: meta.emoji,
     }));

@@ -14,6 +14,7 @@ import Constants from 'expo-constants';
 import { ItemCard } from '../../src/components/ItemCard';
 import { SyncBadge } from '../../src/components/SyncBadge';
 import { getItems, subscribe } from '../../src/items/store';
+import { subscribePlaces } from '../../src/items/places';
 import type { Item } from '../../src/items/types';
 import { DEFAULT_PLACEMENTS, getExpiryStatus, placementLabel } from '../../src/items/types';
 import { useSession } from '../../src/auth/session';
@@ -37,6 +38,10 @@ export default function InventoryScreen() {
   const [update, setUpdate] = useState<UpdateInfo | null>(null);
 
   useEffect(() => subscribe(() => setItemsState(getItems())), []);
+  // Places re-render needs a fresh ref — _items is unchanged on a registry
+  // update, so the same array would bail out of the state setter and stale
+  // labels/memoz would linger.
+  useEffect(() => subscribePlaces(() => setItemsState([...getItems()])), []);
   useEffect(() => {
     const current = Constants.expoConfig?.version ?? Constants.nativeAppVersion;
     if (current) void checkForUpdate(current).then(setUpdate);

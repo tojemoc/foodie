@@ -16,6 +16,8 @@ export interface Item {
   updatedAt: string;
   quantity?: number;
   unit?: string;
+  /** Pack size kept for dedupe when an explicit quantity replaced it ("2x oatly 1l"). */
+  packSize?: string;
   imageUri?: string;
   source?: 'barcode' | 'produce' | 'manual';
   lookupSource?: string;
@@ -27,6 +29,12 @@ export type Card = Item;
 export interface Tombstone {
   id: string;
   deletedAt: string;
+  /** Deleted item snapshot — powers the Trash screen for the tombstone's 30-day life. */
+  item?: Item;
+  /** Snapshot was restored (under a new item id); the tombstone stays so the old id stays dead. */
+  restoredAt?: string;
+  /** "Delete forever" — snapshot stripped; outranks snapshot copies on merge. */
+  purged?: boolean;
 }
 
 export interface Session {
@@ -113,14 +121,28 @@ export const DEFAULT_PLACEMENTS = [
   { id: 'counter', name: 'Counter', emoji: '🍎', color: '#16A34A' },
 ] as const;
 
+export interface Place {
+  id: string;
+  name: string;
+  emoji: string;
+  color?: string;
+}
+
+/** Runtime place list — defaults until src/items/places.ts loads/edits it. */
+let _placeRegistry: readonly Place[] = DEFAULT_PLACEMENTS;
+
+export function setPlaceRegistry(places: readonly Place[]): void {
+  _placeRegistry = places;
+}
+
 /**
  * Display name for a stored placement. Items may hold a default id ("pantry"),
- * a default name ("Pantry"), or any free text from the PWA / custom input
+ * a place name ("Pantry"), or any free text from the PWA / custom input
  * ("Cupboard", "Fruit bowl"). Missing placement → "Unplaced".
  */
 export function placementLabel(placement?: string): string {
   if (!placement) return 'Unplaced';
-  const def = DEFAULT_PLACEMENTS.find(
+  const def = _placeRegistry.find(
     (p) => p.id === placement || p.name === placement,
   );
   const label = def?.name ?? placement;

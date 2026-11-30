@@ -34,4 +34,32 @@ describe('mergeItems', () => {
     assert.equal(items.find((c) => c.id === 'b'), undefined);
     assert.equal(tombstones.length, 1);
   });
+
+  it('keeps the trash snapshot over a bare tombstone', () => {
+    const snapshot = item({ id: 'b', name: 'Gone', updatedAt: '2026-01-01T00:00:00.000Z' });
+    const { tombstones } = mergeItems(
+      [],
+      [],
+      [{ id: 'b', deletedAt: '2026-01-03T00:00:00.000Z', item: snapshot }],
+      [{ id: 'b', deletedAt: '2026-01-02T00:00:00.000Z' }],
+    );
+    assert.equal(tombstones.length, 1);
+    assert.equal(tombstones[0]?.item?.name, 'Gone');
+  });
+
+  it('lets restore/purge markers outrank a snapshot copy', () => {
+    const snapshot = item({ id: 'b', updatedAt: '2026-01-01T00:00:00.000Z' });
+    const remoteCopy = { id: 'b', deletedAt: '2026-01-02T00:00:00.000Z', item: snapshot };
+
+    const restored = mergeItems([], [], [
+      { ...remoteCopy, restoredAt: '2026-01-04T00:00:00.000Z' },
+    ], [remoteCopy]);
+    assert.equal(restored.tombstones[0]?.restoredAt, '2026-01-04T00:00:00.000Z');
+
+    const purged = mergeItems([], [], [
+      { id: 'b', deletedAt: '2026-01-02T00:00:00.000Z', purged: true },
+    ], [remoteCopy]);
+    assert.equal(purged.tombstones[0]?.purged, true);
+    assert.equal(purged.tombstones[0]?.item, undefined);
+  });
 });

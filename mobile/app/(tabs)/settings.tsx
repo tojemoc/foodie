@@ -18,7 +18,11 @@ import {
 } from '../../src/api/client';
 import { syncOnOpen, pushToRemote } from '../../src/items/sync';
 import { addItem, getItems, makeItem } from '../../src/items/store';
-import { csvImportDedupeKey, parseInventoryCsv } from '../../src/items/csvImport';
+import {
+  csvImportDedupeKey,
+  csvImportStoredItemKey,
+  parseInventoryCsv,
+} from '../../src/items/csvImport';
 import { DEFAULT_PLACEMENTS } from '../../src/items/types';
 import {
   isDailyExpiryDigestScheduled,
@@ -213,10 +217,13 @@ export default function SettingsScreen() {
       );
       const existingKeys = new Set(
         getItems().map(c =>
-          csvImportDedupeKey({
+          csvImportStoredItemKey({
             name: c.productName || c.name,
             placement: c.placement,
             expiryDate: c.expiryDate,
+            quantity: c.quantity,
+            unit: c.unit,
+            packSize: c.packSize,
           }),
         ),
       );
@@ -248,6 +255,7 @@ export default function SettingsScreen() {
             emoji: meta.emoji,
             quantity: row.quantity,
             unit: row.unit,
+            packSize: row.packSize,
             source: 'manual',
           }),
         );
@@ -353,6 +361,11 @@ export default function SettingsScreen() {
       />
 
       <SectionTitle>Data</SectionTitle>
+      <Button
+        title="Trash — restore deleted items"
+        variant="secondary"
+        onPress={() => router.push('/trash')}
+      />
       <Button title="Import inventúra CSV" loading={busy} onPress={() => void onImportCsv()} />
       <Text style={styles.muted}>
         CSV columns: jedlo, koľko, miesto, dátum — e.g. 2x oatly,1 l,pantry,6.6.2027

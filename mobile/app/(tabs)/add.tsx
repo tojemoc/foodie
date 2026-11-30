@@ -14,7 +14,8 @@ import { useRouter } from 'expo-router';
 import { Button, SectionTitle } from '../../src/components/Button';
 import { addItem, makeItem } from '../../src/items/store';
 import { pushToRemote } from '../../src/items/sync';
-import { DEFAULT_PLACEMENTS, formatEuDate, parseDateInput, placementLabel } from '../../src/items/types';
+import { formatEuDate, parseDateInput, placementLabel } from '../../src/items/types';
+import { getPlaces } from '../../src/items/places';
 import { datesFromOcrText, recognizeTextFromImageUri } from '../../src/ocr/textRecognition';
 import type { DateExtractionResult } from '../../src/ocr/dateExtraction';
 import { lookupBarcode, rememberProduct } from '../../src/products/lookup';
@@ -243,7 +244,7 @@ export default function AddItemScreen() {
     }
     const qty = Number(quantity) || 1;
     const custom = customPlacement.trim();
-    const place = custom ? undefined : DEFAULT_PLACEMENTS.find((p) => p.id === placement);
+    const place = custom ? undefined : getPlaces().find((p) => p.id === placement);
     const item = makeItem({
       name: name.trim(),
       productName: name.trim(),
@@ -488,7 +489,7 @@ export default function AddItemScreen() {
 
       {step === 'placement' && (
         <View style={styles.stack}>
-          {DEFAULT_PLACEMENTS.map((p) => (
+          {getPlaces().map((p) => (
             <Button
               key={p.id}
               emoji={p.emoji}

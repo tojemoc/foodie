@@ -10,6 +10,8 @@ export interface CsvImportRow {
   notes: string;
   placement?: string;
   expiryDate?: string;
+  /** Pack size stripped from the name when an explicit quantity replaced it. */
+  packSize?: string;
 }
 
 export interface CsvImportResult {
@@ -123,6 +125,7 @@ export function parseInventoryCsv(text: string): CsvImportResult {
       skipped++;
       continue;
     }
+    const measure = parseTrailingMeasure(parsedName.name);
 
     const qtyCell = (cols[idxQty] ?? '').trim();
     const placeCell = (cols[idxPlace] ?? '').trim();
@@ -146,21 +149,34 @@ export function parseInventoryCsv(text: string): CsvImportResult {
     const unitFromQty = qtyCell.match(
       /^([\d.,]+)\s*(g|kg|ml|l|ks|cloves|clove)?$/i,
     );
-    const quantity = parsedName.quantity
+    const explicitQty = parsedName.quantity
       ?? (unitFromQty ? Number(unitFromQty[1]!.replace(',', '.')) : undefined);
-    const unit = unitFromQty?.[2]?.toLowerCase();
+    const quantity = explicitQty ?? measure.quantity;
+    // The name measure's unit only counts when the measure is the quantity —
+    // "2x jogurt 250g" is 2 packs of 250 g, not 2 g, so it lands in notes.
+    const unit = unitFromQty?.[2]?.toLowerCase()
+      ?? (explicitQty === undefined ? measure.unit : undefined);
+    // An explicit quantity replaces the name measure — keep the pack size in
+    // notes even when units match ("2x oatly 1l" is 2 packs of 1 l), and on
+    // the row itself so dedupe keys stay distinct per pack size.
+    const packSize =
+      explicitQty !== undefined && measure.raw ? measure.raw : undefined;
+    if (packSize) {
+      noteParts.push(packSize);
+    }
 
     let placement = normalizePlacement(placeCell);
     if (!placement) {
-      placement = inferPlacementFromName(parsedName.name);
+      placement = inferPlacementFromName(measure.name);
     }
 
     rows.push({
-      name: parsedName.name,
+      name: measure.name,
       quantity: Number.isFinite(quantity as number) ? quantity : undefined,
       unit: unit || undefined,
       notes: noteParts.join(' · '),
       placement,
+      packSize,
       expiryDate: expiryDate ?? undefined,
     });
   }
@@ -206,6 +222,27 @@ export function parseLeadingQuantity(raw: string): { name: string; quantity?: nu
   const m = /^(\d+)\s*x\s+(.+)$/i.exec(raw.trim());
   if (!m) return { name: raw.trim() };
   return { name: m[2]!.trim(), quantity: Number(m[1]) };
+}
+
+/**
+ * Trailing pack size glued to the name: "múka hladká 1 kg", "oatly 1l" →
+ * name + measure. `raw` is the matched text so the caller can keep it in notes
+ * when the qty cell supplies a different unit.
+ */
+export function parseTrailingMeasure(raw: string): {
+  name: string;
+  quantity?: number;
+  unit?: string;
+  raw?: string;
+} {
+  const m = /^(.*?)[\s,]+(\d+(?:[.,]\d+)?)\s*(g|kg|ml|l|ks|cloves|clove)$/i.exec(raw.trim());
+  if (!m || !m[1]!.trim()) return { name: raw.trim() };
+  return {
+    name: m[1]!.trim(),
+    quantity: Number(m[2]!.replace(',', '.')),
+    unit: m[3]!.toLowerCase(),
+    raw: m[0].slice(m[1]!.length).trim(),
+  };
 }
 
 function isValidYmd(year: number, month: number, day: number): boolean {
@@ -262,15 +299,53 @@ function inferPlacementFromName(name: string): string | undefined {
   return undefined;
 }
 
-/** Dedup key: name + placement + expiryDate (case-insensitive name/placement). */
+/** Dedup key: name + placement + expiryDate + pack size (case-insensitive name/placement). */
 export function csvImportDedupeKey(row: {
   name: string;
   placement?: string;
   expiryDate?: string;
+  quantity?: number;
+  unit?: string;
+  packSize?: string;
 }): string {
   return [
     row.name.trim().toLowerCase(),
     (row.placement ?? '').trim().toLowerCase(),
     row.expiryDate ?? '',
+    row.quantity ?? '',
+    (row.unit ?? '').trim().toLowerCase(),
+    (row.packSize ?? '').replace(/\s+/g, '').toLowerCase(),
   ].join('|');
+}
+
+/**
+ * Dedupe key for an item already in inventory. Runs the stored name through
+ * the same leading/trailing measure stripping the parser applies, so a legacy
+ * import that kept the pack size in the name ("rice 500g") matches a re-import
+ * parsed as "rice" 500 g. Explicit quantity/unit on the item win over the name
+ * measure, matching the parser's precedence.
+ */
+export function csvImportStoredItemKey(item: {
+  name: string;
+  placement?: string;
+  expiryDate?: string;
+  quantity?: number;
+  unit?: string;
+  packSize?: string;
+}): string {
+  const leading = parseLeadingQuantity(item.name);
+  const measure = parseTrailingMeasure(leading.name);
+  const explicitQty = leading.quantity ?? item.quantity;
+  // An explicit quantity pushes the name measure into pack-size territory,
+  // same precedence as the parser; the stored packSize field wins when set.
+  const packSize =
+    item.packSize ?? (explicitQty !== undefined ? measure.raw : undefined);
+  return csvImportDedupeKey({
+    name: measure.name,
+    placement: item.placement,
+    expiryDate: item.expiryDate,
+    quantity: explicitQty ?? measure.quantity,
+    unit: explicitQty !== undefined ? item.unit : (item.unit ?? measure.unit),
+    packSize,
+  });
 }

@@ -4,9 +4,12 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, it } from 'node:test';
 import {
+  csvImportDedupeKey,
+  csvImportStoredItemKey,
   parseFlexibleDate,
   parseInventoryCsv,
   parseLeadingQuantity,
+  parseTrailingMeasure,
   splitCsvRecords,
 } from '../src/items/csvImport.ts';
 
@@ -32,6 +35,25 @@ describe('parseLeadingQuantity', () => {
     assert.deepEqual(parseLeadingQuantity('2x oatly'), { name: 'oatly', quantity: 2 });
     assert.deepEqual(parseLeadingQuantity('0x slaný popcorn'), { name: 'slaný popcorn', quantity: 0 });
     assert.deepEqual(parseLeadingQuantity('soľ'), { name: 'soľ' });
+  });
+});
+
+describe('parseTrailingMeasure', () => {
+  it('extracts a trailing pack size from the name', () => {
+    assert.deepEqual(parseTrailingMeasure('múka hladká 1 kg'), {
+      name: 'múka hladká', quantity: 1, unit: 'kg', raw: '1 kg',
+    });
+    assert.deepEqual(parseTrailingMeasure('oatly 1l'), {
+      name: 'oatly', quantity: 1, unit: 'l', raw: '1l',
+    });
+    assert.deepEqual(parseTrailingMeasure('syr 250g'), {
+      name: 'syr', quantity: 250, unit: 'g', raw: '250g',
+    });
+  });
+
+  it('leaves names without a unit alone', () => {
+    assert.deepEqual(parseTrailingMeasure('pizza 4'), { name: 'pizza 4' });
+    assert.deepEqual(parseTrailingMeasure('1l'), { name: '1l' });
   });
 });
 
@@ -70,6 +92,43 @@ describe('parseInventoryCsv', () => {
     assert.equal(cellar?.placement, undefined);
   });
 
+  it('parses pack sizes glued into the name column', () => {
+    const csv = [
+      'jedlo,koľko,miesto,dátum',
+      'múka hladká 1 kg,,pantry,',
+      '2x jogurt 250g,,fridge,',
+      'syr 200g,2 ks,fridge,',
+    ].join('\n');
+    const { rows } = parseInventoryCsv(csv);
+
+    const flour = rows.find(r => r.name === 'múka hladká');
+    assert.equal(flour?.quantity, 1);
+    assert.equal(flour?.unit, 'kg');
+
+    // "2x jogurt 250g" = 2 packs of 250 g — per-pack size goes to notes.
+    const yogurt = rows.find(r => r.name === 'jogurt');
+    assert.equal(yogurt?.quantity, 2);
+    assert.equal(yogurt?.unit, undefined);
+    assert.match(yogurt?.notes ?? '', /250g/);
+
+    // Qty cell wins the unit; the name measure lands in notes.
+    const cheese = rows.find(r => r.name === 'syr');
+    assert.equal(cheese?.quantity, 2);
+    assert.equal(cheese?.unit, 'ks');
+    assert.match(cheese?.notes ?? '', /200g/);
+  });
+
+  it('keeps different pack sizes distinct in the dedupe key', () => {
+    assert.notEqual(
+      csvImportDedupeKey({ name: 'oatly', quantity: 1, unit: 'l' }),
+      csvImportDedupeKey({ name: 'oatly', quantity: 2, unit: 'l' }),
+    );
+    assert.equal(
+      csvImportDedupeKey({ name: 'oatly', quantity: 1, unit: 'l' }),
+      csvImportDedupeKey({ name: 'Oatly', quantity: 1, unit: 'L' }),
+    );
+  });
+
   it('keeps quoted fields that contain newlines as one record', () => {
     const csv = 'jedlo,koľko,miesto,dátum\n"line1\nline2",,pantry,1.2.2028\n';
     assert.equal(splitCsvRecords(csv).length, 2);
@@ -104,6 +163,62 @@ describe('parseInventoryCsv', () => {
     assert.match(suffix?.notes ?? '', /2027-02-30/);
     const note = rows.find(r => r.name === 'noteonly');
     assert.equal(note?.expiryDate, '2026-09-20');
+  });
+
+  it('stored-item key matches a re-import of a legacy measure-in-name row', () => {
+    // Legacy import left the pack size in the name; the re-import strips it.
+    const stored = csvImportStoredItemKey({ name: 'rice 500g' });
+    const reimport = csvImportDedupeKey({
+      name: 'rice',
+      quantity: 500,
+      unit: 'g',
+    });
+    assert.equal(stored, reimport);
+    // Different pack sizes stay distinct.
+    const other = csvImportDedupeKey({
+      name: 'rice',
+      quantity: 250,
+      unit: 'g',
+    });
+    assert.notEqual(stored, other);
+    // Explicit quantity on the stored item wins over the name measure.
+    const explicit = csvImportStoredItemKey({
+      name: 'syr 200g',
+      quantity: 2,
+      unit: 'ks',
+    });
+    assert.equal(
+      explicit,
+      csvImportDedupeKey({
+        name: 'syr',
+        quantity: 2,
+        unit: 'ks',
+        packSize: '200g',
+      }),
+    );
+  });
+
+  it('keeps counted rows with different pack sizes distinct', () => {
+    const csv = 'jedlo,koľko\n"2x oatly 1l",\n"2x oatly 2l",\n';
+    const { rows } = parseInventoryCsv(csv);
+    assert.equal(rows.length, 2);
+    assert.equal(rows[0]?.packSize, '1l');
+    assert.equal(rows[1]?.packSize, '2l');
+    assert.notEqual(
+      csvImportDedupeKey(rows[0]!),
+      csvImportDedupeKey(rows[1]!),
+    );
+    // The item saved from a row keys identically on re-import.
+    assert.equal(
+      csvImportStoredItemKey({
+        name: rows[0]!.name,
+        placement: rows[0]!.placement,
+        quantity: rows[0]!.quantity,
+        unit: rows[0]!.unit,
+        packSize: rows[0]!.packSize,
+      }),
+      csvImportDedupeKey(rows[0]!),
+    );
   });
 
   it('imports the repository inventúra fixture', () => {
