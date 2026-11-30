@@ -30,7 +30,12 @@ function tombstoneKey(ns: StorageNamespace): string {
     : `foodie_v3_tombstones:user:${ns.userId}`;
 }
 
+/** Bumped on every publish — loadFromStorage() uses it to avoid replacing
+ *  in-memory state that changed while its reads were in flight. */
+let _mutations = 0;
+
 function notify(): void {
+  _mutations += 1;
   for (const l of listeners) l();
 }
 
@@ -75,6 +80,7 @@ export function setItems(items: Item[]): void {
 export function setTombstones(tombstones: Tombstone[]): void {
   _tombstones = tombstones;
   void persistTombstones();
+  notify();
 }
 
 export function addItem(item: Item): void {
@@ -132,28 +138,38 @@ export async function restoreTombstone(id: string): Promise<boolean> {
     return false;
   }
   const now = new Date().toISOString();
-  const prevItems = _items;
-  const prevTombstones = _tombstones;
-  _items = [
-    { ...t.item, id: newItemId(), createdAt: now, updatedAt: now },
-    ..._items,
-  ];
+  const restoredItem = {
+    ...t.item,
+    id: newItemId(),
+    createdAt: now,
+    updatedAt: now,
+  };
+  _items = [restoredItem, ..._items];
   _tombstones = _tombstones.map((x) =>
     x.id === id ? { ...x, restoredAt: now } : x,
   );
+  // Serialize NOW — awaiting before reading the live lists again could write
+  // the next account's data into this namespace after a mid-flight switch.
+  const itemsJson = JSON.stringify(_items);
+  const tombstonesJson = JSON.stringify(_tombstones);
   notify();
   try {
     // Writes go to the namespace captured above, and commit to memory first —
     // a concurrent inventory change during the await builds on this state
     // instead of having its write clobber the restored item.
-    await AsyncStorage.setItem(itemsKey(ns), JSON.stringify(_items));
-    await AsyncStorage.setItem(tombstoneKey(ns), JSON.stringify(_tombstones));
+    await AsyncStorage.setItem(itemsKey(ns), itemsJson);
+    await AsyncStorage.setItem(tombstoneKey(ns), tombstonesJson);
   } catch (e) {
-    // Failed write → stay eligible for restore. Skip the rollback if the
-    // account switched mid-flight; the new namespace owns memory now.
+    // Failed write → stay eligible for restore. Revert only this restore's
+    // changes; later, unrelated mutations survive. Skip the rollback if the
+    // account switched mid-flight — the new namespace owns memory now.
     if (gen === _generation) {
-      _items = prevItems;
-      _tombstones = prevTombstones;
+      _items = _items.filter((i) => i !== restoredItem);
+      _tombstones = _tombstones.map((x) =>
+        x.id === id && x.restoredAt === now
+          ? { ...x, restoredAt: t.restoredAt }
+          : x,
+      );
       notify();
     }
     throw e;
@@ -172,6 +188,7 @@ export function purgeTombstone(id: string): void {
 
 export async function loadFromStorage(): Promise<Item[]> {
   const gen = _generation;
+  const mut = _mutations;
   const ns = _namespace;
   const iKey = itemsKey(ns);
   const tKey = tombstoneKey(ns);
@@ -215,6 +232,9 @@ export async function loadFromStorage(): Promise<Item[]> {
   }
 
   if (gen !== _generation) return _items;
+  // Mutations made while the reads were in flight are newer than the snapshot
+  // we just loaded — keep them rather than publish stale data.
+  if (mut !== _mutations) return _items;
 
   _items = nextItems;
   _tombstones = nextTombstones;

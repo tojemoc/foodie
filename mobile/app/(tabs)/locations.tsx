@@ -15,7 +15,6 @@ import {
   deletePlace,
   getPlaces,
   isDefaultPlace,
-  placeNameTaken,
   savePlace,
   subscribePlaces,
 } from '../../src/items/places';
@@ -59,11 +58,14 @@ export default function PlacesScreen() {
 
   const save = async () => {
     if (!draft?.name.trim()) return;
-    if (placeNameTaken(draft.name, draft.id)) {
+    // savePlace checks the name AFTER its initial read lands — a rejection
+    // here is a real conflict, so keep the sheet open.
+    const res = await savePlace(draft);
+    if (!res.ok) {
       setModalErr('A place with that name already exists.');
       return;
     }
-    if (await savePlace(draft)) void pushToRemote();
+    if (res.touchedItems) void pushToRemote();
     setDraft(null);
   };
 

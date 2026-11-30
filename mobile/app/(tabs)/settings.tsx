@@ -254,6 +254,7 @@ export default function SettingsScreen() {
             emoji: meta.emoji,
             quantity: row.quantity,
             unit: row.unit,
+            packSize: row.packSize,
             source: 'manual',
           }),
         );

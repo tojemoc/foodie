@@ -77,6 +77,10 @@ export interface Item {
   brand?:       string;
   expiryDate?:  string; // YYYY-MM-DD
   placement?:   string;
+  quantity?: number;
+  unit?: string;
+  /** Pack size kept for dedupe when an explicit quantity replaced it ("2x oatly 1l"). */
+  packSize?: string;
   color:     string;
   emoji:     string;
   createdAt: string;

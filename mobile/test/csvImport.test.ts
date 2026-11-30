@@ -189,7 +189,35 @@ describe('parseInventoryCsv', () => {
     });
     assert.equal(
       explicit,
-      csvImportDedupeKey({ name: 'syr', quantity: 2, unit: 'ks' }),
+      csvImportDedupeKey({
+        name: 'syr',
+        quantity: 2,
+        unit: 'ks',
+        packSize: '200g',
+      }),
+    );
+  });
+
+  it('keeps counted rows with different pack sizes distinct', () => {
+    const csv = 'jedlo,koľko\n"2x oatly 1l",\n"2x oatly 2l",\n';
+    const { rows } = parseInventoryCsv(csv);
+    assert.equal(rows.length, 2);
+    assert.equal(rows[0]?.packSize, '1l');
+    assert.equal(rows[1]?.packSize, '2l');
+    assert.notEqual(
+      csvImportDedupeKey(rows[0]!),
+      csvImportDedupeKey(rows[1]!),
+    );
+    // The item saved from a row keys identically on re-import.
+    assert.equal(
+      csvImportStoredItemKey({
+        name: rows[0]!.name,
+        placement: rows[0]!.placement,
+        quantity: rows[0]!.quantity,
+        unit: rows[0]!.unit,
+        packSize: rows[0]!.packSize,
+      }),
+      csvImportDedupeKey(rows[0]!),
     );
   });
 

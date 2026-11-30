@@ -10,6 +10,8 @@ export interface CsvImportRow {
   notes: string;
   placement?: string;
   expiryDate?: string;
+  /** Pack size stripped from the name when an explicit quantity replaced it. */
+  packSize?: string;
 }
 
 export interface CsvImportResult {
@@ -155,9 +157,12 @@ export function parseInventoryCsv(text: string): CsvImportResult {
     const unit = unitFromQty?.[2]?.toLowerCase()
       ?? (explicitQty === undefined ? measure.unit : undefined);
     // An explicit quantity replaces the name measure — keep the pack size in
-    // notes even when units match ("2x oatly 1l" is 2 packs of 1 l).
-    if (explicitQty !== undefined && measure.raw) {
-      noteParts.push(measure.raw);
+    // notes even when units match ("2x oatly 1l" is 2 packs of 1 l), and on
+    // the row itself so dedupe keys stay distinct per pack size.
+    const packSize =
+      explicitQty !== undefined && measure.raw ? measure.raw : undefined;
+    if (packSize) {
+      noteParts.push(packSize);
     }
 
     let placement = normalizePlacement(placeCell);
@@ -171,6 +176,7 @@ export function parseInventoryCsv(text: string): CsvImportResult {
       unit: unit || undefined,
       notes: noteParts.join(' · '),
       placement,
+      packSize,
       expiryDate: expiryDate ?? undefined,
     });
   }
@@ -300,6 +306,7 @@ export function csvImportDedupeKey(row: {
   expiryDate?: string;
   quantity?: number;
   unit?: string;
+  packSize?: string;
 }): string {
   return [
     row.name.trim().toLowerCase(),
@@ -307,6 +314,7 @@ export function csvImportDedupeKey(row: {
     row.expiryDate ?? '',
     row.quantity ?? '',
     (row.unit ?? '').trim().toLowerCase(),
+    (row.packSize ?? '').replace(/\s+/g, '').toLowerCase(),
   ].join('|');
 }
 
@@ -323,15 +331,21 @@ export function csvImportStoredItemKey(item: {
   expiryDate?: string;
   quantity?: number;
   unit?: string;
+  packSize?: string;
 }): string {
   const leading = parseLeadingQuantity(item.name);
   const measure = parseTrailingMeasure(leading.name);
   const explicitQty = leading.quantity ?? item.quantity;
+  // An explicit quantity pushes the name measure into pack-size territory,
+  // same precedence as the parser; the stored packSize field wins when set.
+  const packSize =
+    item.packSize ?? (explicitQty !== undefined ? measure.raw : undefined);
   return csvImportDedupeKey({
     name: measure.name,
     placement: item.placement,
     expiryDate: item.expiryDate,
     quantity: explicitQty ?? measure.quantity,
     unit: explicitQty !== undefined ? item.unit : (item.unit ?? measure.unit),
+    packSize,
   });
 }

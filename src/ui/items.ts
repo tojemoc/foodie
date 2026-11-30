@@ -605,6 +605,7 @@ async function importCsvText(text: string): Promise<void> {
       placement: row.placement,
       quantity: row.quantity,
       unit: row.unit,
+      packSize: row.packSize,
       color: meta.color,
       emoji: meta.emoji,
     }));

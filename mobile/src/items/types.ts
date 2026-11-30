@@ -16,6 +16,8 @@ export interface Item {
   updatedAt: string;
   quantity?: number;
   unit?: string;
+  /** Pack size kept for dedupe when an explicit quantity replaced it ("2x oatly 1l"). */
+  packSize?: string;
   imageUri?: string;
   source?: 'barcode' | 'produce' | 'manual';
   lookupSource?: string;

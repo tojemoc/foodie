@@ -48,11 +48,14 @@ export function loadPlaces(): Promise<void> {
   return _loadPromise;
 }
 
-/** True when another place already carries this name (case-insensitive). */
+/** True when another place already carries this name — or the name would
+ *  collide with another place's ID, which item placements match against. */
 export function placeNameTaken(name: string, excludeId?: string): boolean {
   const key = name.trim().toLowerCase();
   return getPlaces().some(
-    (p) => p.id !== excludeId && p.name.toLowerCase() === key,
+    (p) =>
+      p.id !== excludeId &&
+      (p.name.toLowerCase() === key || p.id.toLowerCase() === key),
   );
 }
 
@@ -73,18 +76,20 @@ function newPlaceId(): string {
  * Add a place (no id), or rename/re-icon an existing one. A rename rewrites the
  * placement text on matching items (old id or old name) so every client —
  * including the PWA, which never sees this list — shows the new name.
- * Returns true when items were rewritten and the caller should push.
+ * Returns { ok: false } on an empty or conflicting name (checked AFTER the
+ * initial read lands — the caller can't pre-check a list it hasn't loaded);
+ * otherwise { ok: true, touchedItems } so the caller can push on a rename.
  */
 export async function savePlace(input: {
   id?: string;
   name: string;
   emoji: string;
-}): Promise<boolean> {
+}): Promise<{ ok: true; touchedItems: boolean } | { ok: false }> {
   // Wait for the initial read — editing defaults and persisting them over a
   // still-unread stored list would silently erase saved places.
   await loadPlaces();
   const name = input.name.trim();
-  if (!name || placeNameTaken(name, input.id)) return false;
+  if (!name || placeNameTaken(name, input.id)) return { ok: false };
   const emoji = input.emoji.trim() || DEFAULT_EMOJI;
   const places = [...getPlaces()];
   const idx = input.id ? places.findIndex((p) => p.id === input.id) : -1;
@@ -113,7 +118,7 @@ export async function savePlace(input: {
     _places = places;
   }
   persist();
-  return touchedItems;
+  return { ok: true, touchedItems };
 }
 
 /** Custom places only — defaults are referenced by id in CSV import / produce catalog. */
