@@ -351,7 +351,9 @@ export default function SettingsScreen() {
         Push: local 8:00 reminder for items expiring within 7 days. Email: Worker
         digest to your account address (requires sign-in + sync).
       </Text>
-      {pushOn ? (
+      {Platform.OS === 'web' ? (
+        <Text style={styles.muted}>Local reminders need the native app — web uses the email recap below.</Text>
+      ) : pushOn ? (
         <Button title="Disable expiry notifications" variant="secondary" loading={busy} onPress={() => void onDisablePush()} />
       ) : (
         <Button title="Enable expiry notifications" loading={busy} onPress={() => void onEnablePush()} />

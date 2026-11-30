@@ -19,7 +19,7 @@ Expo food / grocery tracker — one React Native app serves web (`foodie.tjm.sk`
 - Cloud-primary KV sync, LWW merge + tombstones
 - Barcode scan, multi-format best-before parser (no LLM), multi-source product lookup + cache, offline produce catalog / photo recognition — native only, hidden on web
 - SideStore IPA workflow (`.github/workflows/mobile-artifacts.yml`)
-- Web: Expo Router static export → Pages; local notifications + email digest, staging/prod CI
+- Web: Expo Router static export → Pages; email digest only (local notifications are native-only and the web Settings UI hides them); staging/prod CI
 
 ### Roadmap
 - ML Kit OCR in prebuild, shared inventories, prod hardening
