@@ -1,7 +1,7 @@
 import * as DocumentPicker from 'expo-document-picker';
 import * as FileSystem from 'expo-file-system/legacy';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, Linking, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, Linking, Platform, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { Button, SectionTitle } from '../../src/components/Button';
 import { SyncBadge } from '../../src/components/SyncBadge';
@@ -204,7 +204,10 @@ export default function SettingsScreen() {
         return;
       }
       const asset = picked.assets[0];
-      const text = await FileSystem.readAsStringAsync(asset.uri);
+      // expo-file-system has no web backend — the picked File carries the text.
+      const text = Platform.OS === 'web' && asset.file
+        ? await asset.file.text()
+        : await FileSystem.readAsStringAsync(asset.uri);
       const { rows, skipped } = parseInventoryCsv(text);
       if (!rows.length) {
         setStatus(`No rows imported${skipped ? ` (${skipped} skipped)` : ''}.`);

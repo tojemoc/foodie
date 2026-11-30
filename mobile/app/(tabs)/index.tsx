@@ -30,7 +30,7 @@ const defaultPlaceOrder = new Map<string, number>(
 export default function InventoryScreen() {
   const router = useRouter();
   const { session, ready } = useSession();
-  const params = useLocalSearchParams<{ placement?: string }>();
+  const params = useLocalSearchParams<{ placement?: string; magic?: string; token?: string; t?: string }>();
   const [items, setItemsState] = useState<Item[]>(getItems());
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<Filter>('all');
@@ -49,6 +49,12 @@ export default function InventoryScreen() {
   useEffect(() => {
     if (params.placement) setPlace(params.placement);
   }, [params.placement]);
+  // Magic-link emails land on /?magic=… — hand the credential to /auth/verify.
+  useEffect(() => {
+    const cred = [params.magic, params.token, params.t]
+      .find((v) => typeof v === 'string' && v.trim());
+    if (cred) router.replace({ pathname: '/auth/verify', params: { magic: cred } });
+  }, [params.magic, params.token, params.t, router]);
 
   // Chip order: defaults first, then any custom placements found in items.
   const places = useMemo(() => {

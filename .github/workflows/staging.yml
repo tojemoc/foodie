@@ -50,20 +50,23 @@ jobs:
         with:
           node-version: lts/*
 
-      - name: Install frontend deps
-        run: npm ci --legacy-peer-deps
+      - name: Install mobile deps
+        working-directory: mobile
+        run: npm ci
 
       - name: Install worker deps (wrangler for Pages deploy)
         working-directory: worker
         run: npm ci
 
-      - name: Type-check frontend
-        run: npm run type-check
+      - name: Type-check mobile app
+        working-directory: mobile
+        run: npm run typecheck
 
-      - name: Build frontend
-        run: npm run build
+      - name: Build web app
+        working-directory: mobile
+        run: npx expo export --platform web
         env:
-          VITE_API_URL: https://foodie-api-staging.tojemoc.workers.dev
+          EXPO_PUBLIC_API_URL: https://foodie-api-staging.tojemoc.workers.dev
 
       - name: Deploy to Cloudflare Pages (staging)
         uses: cloudflare/wrangler-action@v3
@@ -72,4 +75,4 @@ jobs:
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           workingDirectory: worker
           # Deploys to the staging Pages project (separate from production)
-          command:   pages deploy ../dist --project-name=foodie-staging --branch=main
+          command:   pages deploy ../mobile/dist --project-name=foodie-staging --branch=main

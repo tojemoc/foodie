@@ -112,7 +112,7 @@ export async function magicSend(request: Request, env: Env): Promise<Response> {
   });
 
   // Trusted frontend origin only — never echo the request Origin into emailed links.
-  const origin = (env.FRONTEND_ORIGIN || 'https://foodie-prod.pages.dev').replace(/\/$/, '');
+  const origin = (env.FRONTEND_ORIGIN || 'https://foodie.tjm.sk').replace(/\/$/, '');
   const webUrl   = `${origin}/?magic=${encodeURIComponent(token)}`;
   const deepLink = `foodie://auth/verify?token=${encodeURIComponent(token)}`;
 

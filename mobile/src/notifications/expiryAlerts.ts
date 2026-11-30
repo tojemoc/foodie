@@ -27,6 +27,7 @@ async function ensureAndroidExpiryChannel(): Promise<void> {
 }
 
 export async function ensureNotificationPermissions(): Promise<boolean> {
+  if (Platform.OS === 'web') return false;
   // Android 13+ needs the channel before the runtime permission prompt.
   await ensureAndroidExpiryChannel();
   const current = await Notifications.getPermissionsAsync();
@@ -119,11 +120,13 @@ export async function refreshDailyExpiryDigest(): Promise<void> {
 }
 
 export async function unregisterDailyExpiryDigest(): Promise<void> {
+  if (Platform.OS === 'web') return;
   await cancelRollingDigests();
   await AsyncStorage.removeItem(DAILY_DIGEST_ENABLED_KEY);
 }
 
 export async function isDailyExpiryDigestScheduled(): Promise<boolean> {
+  if (Platform.OS === 'web') return false;
   const enabled = await AsyncStorage.getItem(DAILY_DIGEST_ENABLED_KEY);
   if (enabled === '1') return true;
   const all = await Notifications.getAllScheduledNotificationsAsync();

@@ -1,9 +1,9 @@
 # Foodie — Food & Grocery Tracker
 
-PWA + Expo native food / grocery tracker with passkey + magic-link auth and Cloudflare KV sync.
+Expo food / grocery tracker — one React Native app serves web (`foodie.tjm.sk` via Expo Router static export → Cloudflare Pages), iOS and Android. Magic-link auth + Cloudflare KV sync.
 
-**Versions:** PWA `2.1.4` · Mobile `3.0.0`  
-**Packages:** Vite PWA (repo root) · Expo app (`mobile/`) · Cloudflare Worker API (`worker/`).
+**Version:** `3.0.0`  
+**Packages:** Expo app (`mobile/`, also the web build) · Cloudflare Worker API (`worker/`). The old Vite PWA was deleted.
 
 ## Project status (for agents)
 
@@ -12,13 +12,14 @@ PWA + Expo native food / grocery tracker with passkey + magic-link auth and Clou
 2. **Architecture reset** — Repo switched to the **Cardex** vanilla-TS shell (passkey/magic-link + KV sync).
 3. **Rebrand + PWA product** — Cardex → Foodie; grocery features on that shell.
 4. **Native Expo rewrite** — PWA camera/OCR/iOS install fragility pushed a SideStore-installable React Native client that reuses the Worker API. Patterns borrowed from the early React PoC and `tojemoc/vmp`’s Expo mobile app.
+5. **Expo replaces the PWA** — the same `mobile/` app builds the web bundle (`expo export --platform web` → `mobile/dist` → Cloudflare Pages). Vite PWA deleted.
 
 ### Landed features
-- Passkey (WebAuthn) + magic link (Brevo) + JWT session gate (PWA)
-- Cloud-primary KV sync, LWW merge + tombstones (PWA + mobile)
-- Expo mobile: barcode scan, multi-format best-before parser (no LLM), multi-source product lookup + cache, offline produce catalog / photo recognition
+- Magic link (Brevo) + JWT session gate (all platforms; passkeys were PWA-only and are gone)
+- Cloud-primary KV sync, LWW merge + tombstones
+- Barcode scan, multi-format best-before parser (no LLM), multi-source product lookup + cache, offline produce catalog / photo recognition — native only, hidden on web
 - SideStore IPA workflow (`.github/workflows/mobile-artifacts.yml`)
-- PWA: placement wizard, Web Push + morning digest, staging/prod CI
+- Web: Expo Router static export → Pages; local notifications + email digest, staging/prod CI
 
 ### Roadmap
 - ML Kit OCR in prebuild, shared inventories, prod hardening
@@ -36,12 +37,10 @@ Prefer reading `README.md` and `mobile/README.md`.
 ## Cursor Cloud specific instructions
 
 ### Project structure
-- **PWA** (root): Vanilla TypeScript + Vite 8. Dev: `npm run dev` → `http://localhost:5173`
-- **Mobile** (`mobile/`): Expo 57 + Expo Router. Dev: `cd mobile && npx expo start`
+- **App** (`mobile/`): Expo 57 + Expo Router — one codebase for web, iOS, Android. Dev: `cd mobile && npx expo start` (`--web` for browser)
 - **Worker API** (`worker/`): Cloudflare Worker + Wrangler 4. Dev: `cd worker && npm run dev` → `http://localhost:8787`
 
 ### Local environment files (not committed)
-- `.env.local` at root — `VITE_API_URL=http://localhost:8787`
 - `mobile/.env.local` — `EXPO_PUBLIC_API_URL=http://127.0.0.1:8787` (use LAN IP on a physical device)
 - `worker/.dev.vars` — `JWT_SECRET=…`, optional VAPID + `BREVO_API_KEY`
 
@@ -50,26 +49,24 @@ Prefer reading `README.md` and `mobile/README.md`.
 # Worker
 cd worker && npm run dev
 
-# PWA
-npm run dev
-
-# Mobile (separate terminal)
+# App — web build or native dev client
 cd mobile && EXPO_PUBLIC_API_URL=http://127.0.0.1:8787 npx expo start
 ```
 
 ### Lint / type-check / test
-- PWA: `npm run type-check`
+- App: `cd mobile && npm run typecheck && npm test`
 - Worker: `cd worker && npm run type-check`
-- Mobile: `cd mobile && npm run typecheck && npm test`
-- No ESLint/Prettier at repo root.
+- No ESLint/Prettier in the repo.
 
 ### Dependencies
-- Root: `npm install --legacy-peer-deps`
 - `mobile/` and `worker/`: plain `npm install` / `npm ci`
 
-### Passkey / SideStore notes
-- Passkeys: PWA / localhost RP ID caveats still apply.
-- Mobile auth: magic link + deep link `foodie://` / Universal Links.
+### Web build notes
+- `npx expo export --platform web` → `mobile/dist` (what the Pages deploys ship)
+- Camera barcode scan, produce photo + OCR are native-only — the Add flow hides them on `Platform.OS === 'web'`; keep that guard when editing `app/(tabs)/add.tsx`
+- `expo-notifications` calls are guarded for web in `src/notifications/expiryAlerts.ts`
+- Magic-link emails land on `/?magic=`; `app/(tabs)/index.tsx` forwards it to `/auth/verify`
+- Auth: magic link + deep link `foodie://` / Universal Links. No passkeys (they were PWA-only).
 - SideStore: see `docs/ios-sidestore-distribution-playbook.md`. IPA builds need the macOS job in `mobile-artifacts.yml` (`macos-26` / Xcode 26.4+ for Expo SDK 57).
 
 ### Deploy reminders
