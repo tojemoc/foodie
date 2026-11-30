@@ -56,13 +56,19 @@ export default function ItemDetailScreen() {
   useEffect(() => {
     if (!item || seeded.current?.id === item.id) return;
     const place = item.placement ? placementLabel(item.placement) : '';
+    const match = places.find(
+      (p) =>
+        p.id === item.placement ||
+        p.name.toLowerCase() === place.toLowerCase(),
+    );
     seeded.current = {
       id: item.id,
       name: item.productName || item.name,
       quantity: item.quantity != null ? String(item.quantity) : '',
       unit: item.unit ?? '',
       expiry: item.expiryDate ?? '',
-      place,
+      // Same value the form gets — an untouched save must not diff on casing.
+      place: match?.name ?? place,
       notes: item.notes,
     };
     setName(seeded.current.name);
@@ -70,9 +76,6 @@ export default function ItemDetailScreen() {
     setUnit(seeded.current.unit);
     setNotes(seeded.current.notes);
     setExpiryDate(item.expiryDate ? formatEuDate(item.expiryDate) : '');
-    const match = places.find(
-      (p) => p.id === item.placement || p.name.toLowerCase() === place.toLowerCase(),
-    );
     if (match) setPlacement(match.name);
     else if (place) setCustomPlace(place);
   }, [item]);

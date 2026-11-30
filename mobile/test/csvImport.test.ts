@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, it } from 'node:test';
 import {
   csvImportDedupeKey,
+  csvImportStoredItemKey,
   parseFlexibleDate,
   parseInventoryCsv,
   parseLeadingQuantity,
@@ -162,6 +163,34 @@ describe('parseInventoryCsv', () => {
     assert.match(suffix?.notes ?? '', /2027-02-30/);
     const note = rows.find(r => r.name === 'noteonly');
     assert.equal(note?.expiryDate, '2026-09-20');
+  });
+
+  it('stored-item key matches a re-import of a legacy measure-in-name row', () => {
+    // Legacy import left the pack size in the name; the re-import strips it.
+    const stored = csvImportStoredItemKey({ name: 'rice 500g' });
+    const reimport = csvImportDedupeKey({
+      name: 'rice',
+      quantity: 500,
+      unit: 'g',
+    });
+    assert.equal(stored, reimport);
+    // Different pack sizes stay distinct.
+    const other = csvImportDedupeKey({
+      name: 'rice',
+      quantity: 250,
+      unit: 'g',
+    });
+    assert.notEqual(stored, other);
+    // Explicit quantity on the stored item wins over the name measure.
+    const explicit = csvImportStoredItemKey({
+      name: 'syr 200g',
+      quantity: 2,
+      unit: 'ks',
+    });
+    assert.equal(
+      explicit,
+      csvImportDedupeKey({ name: 'syr', quantity: 2, unit: 'ks' }),
+    );
   });
 
   it('imports the repository inventúra fixture', () => {

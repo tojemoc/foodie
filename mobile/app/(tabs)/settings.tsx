@@ -18,7 +18,11 @@ import {
 } from '../../src/api/client';
 import { syncOnOpen, pushToRemote } from '../../src/items/sync';
 import { addItem, getItems, makeItem } from '../../src/items/store';
-import { csvImportDedupeKey, parseInventoryCsv } from '../../src/items/csvImport';
+import {
+  csvImportDedupeKey,
+  csvImportStoredItemKey,
+  parseInventoryCsv,
+} from '../../src/items/csvImport';
 import { DEFAULT_PLACEMENTS } from '../../src/items/types';
 import {
   isDailyExpiryDigestScheduled,
@@ -213,7 +217,7 @@ export default function SettingsScreen() {
       );
       const existingKeys = new Set(
         getItems().map(c =>
-          csvImportDedupeKey({
+          csvImportStoredItemKey({
             name: c.productName || c.name,
             placement: c.placement,
             expiryDate: c.expiryDate,

@@ -122,23 +122,42 @@ function newItemId(): string {
  * losing the item. Rejects on persistence failure.
  */
 export async function restoreTombstone(id: string): Promise<boolean> {
+  const ns = _namespace;
+  const gen = _generation;
+  // Synchronous up to the in-memory commit — a second restore call on the same
+  // tombstone sees restoredAt already set and bails.
   const t = _tombstones.find((t) => t.id === id);
   if (!t?.item || t.restoredAt || t.purged) return false;
   if (Date.now() - new Date(t.deletedAt).getTime() >= TOMBSTONE_MAX_AGE_MS) {
     return false;
   }
   const now = new Date().toISOString();
-  const nextItems = [
+  const prevItems = _items;
+  const prevTombstones = _tombstones;
+  _items = [
     { ...t.item, id: newItemId(), createdAt: now, updatedAt: now },
     ..._items,
   ];
-  await AsyncStorage.setItem(itemsKey(_namespace), JSON.stringify(nextItems));
-  _items = nextItems;
   _tombstones = _tombstones.map((x) =>
     x.id === id ? { ...x, restoredAt: now } : x,
   );
-  await persistTombstones();
   notify();
+  try {
+    // Writes go to the namespace captured above, and commit to memory first —
+    // a concurrent inventory change during the await builds on this state
+    // instead of having its write clobber the restored item.
+    await AsyncStorage.setItem(itemsKey(ns), JSON.stringify(_items));
+    await AsyncStorage.setItem(tombstoneKey(ns), JSON.stringify(_tombstones));
+  } catch (e) {
+    // Failed write → stay eligible for restore. Skip the rollback if the
+    // account switched mid-flight; the new namespace owns memory now.
+    if (gen === _generation) {
+      _items = prevItems;
+      _tombstones = prevTombstones;
+      notify();
+    }
+    throw e;
+  }
   return true;
 }
 

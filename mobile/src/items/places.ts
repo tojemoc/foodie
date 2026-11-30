@@ -8,9 +8,9 @@ const DEFAULT_EMOJI = '📍';
 // shortcut: places are per-device (AsyncStorage), not synced — sync via the
 // Worker once places need to roam across devices.
 let _places: Place[] | null = null;
-/** Bumped on every edit — an in-flight loadPlaces() read is dropped if it
- *  resolves after an edit, instead of overwriting it with stale data. */
-let _editGen = 0;
+/** Resolves once the persisted list is read; edits await it so a save can't
+ *  persist defaults over the stored list while the read is in flight. */
+let _loadPromise: Promise<void> | null = null;
 const listeners = new Set<() => void>();
 
 function notify(): void {
@@ -31,16 +31,29 @@ export function isDefaultPlace(id: string): boolean {
   return DEFAULT_PLACEMENTS.some((p) => p.id === id);
 }
 
-export async function loadPlaces(): Promise<void> {
-  const gen = _editGen;
-  try {
-    const raw = await AsyncStorage.getItem(PLACES_KEY);
-    if (gen === _editGen && raw) _places = JSON.parse(raw) as Place[];
-  } catch {
-    // keep in-memory edits — a failed read must not wipe them
+export function loadPlaces(): Promise<void> {
+  if (!_loadPromise) {
+    _loadPromise = (async () => {
+      try {
+        const raw = await AsyncStorage.getItem(PLACES_KEY);
+        // Edits made while the read was in flight win over the stale data.
+        if (!_places && raw) _places = JSON.parse(raw) as Place[];
+      } catch {
+        // keep in-memory edits — a failed read must not wipe them
+      }
+      setPlaceRegistry(getPlaces());
+      notify();
+    })();
   }
-  setPlaceRegistry(getPlaces());
-  notify();
+  return _loadPromise;
+}
+
+/** True when another place already carries this name (case-insensitive). */
+export function placeNameTaken(name: string, excludeId?: string): boolean {
+  const key = name.trim().toLowerCase();
+  return getPlaces().some(
+    (p) => p.id !== excludeId && p.name.toLowerCase() === key,
+  );
 }
 
 function persist(): void {
@@ -62,9 +75,16 @@ function newPlaceId(): string {
  * including the PWA, which never sees this list — shows the new name.
  * Returns true when items were rewritten and the caller should push.
  */
-export function savePlace(input: { id?: string; name: string; emoji: string }): boolean {
+export async function savePlace(input: {
+  id?: string;
+  name: string;
+  emoji: string;
+}): Promise<boolean> {
+  // Wait for the initial read — editing defaults and persisting them over a
+  // still-unread stored list would silently erase saved places.
+  await loadPlaces();
   const name = input.name.trim();
-  if (!name) return false;
+  if (!name || placeNameTaken(name, input.id)) return false;
   const emoji = input.emoji.trim() || DEFAULT_EMOJI;
   const places = [...getPlaces()];
   const idx = input.id ? places.findIndex((p) => p.id === input.id) : -1;
@@ -92,15 +112,14 @@ export function savePlace(input: { id?: string; name: string; emoji: string }): 
     places.push({ id: newPlaceId(), name, emoji });
     _places = places;
   }
-  _editGen += 1;
   persist();
   return touchedItems;
 }
 
 /** Custom places only — defaults are referenced by id in CSV import / produce catalog. */
-export function deletePlace(id: string): void {
+export async function deletePlace(id: string): Promise<void> {
+  await loadPlaces();
   if (isDefaultPlace(id)) return;
   _places = getPlaces().filter((p) => p.id !== id);
-  _editGen += 1;
   persist();
 }

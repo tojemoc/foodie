@@ -15,6 +15,7 @@ import {
   deletePlace,
   getPlaces,
   isDefaultPlace,
+  placeNameTaken,
   savePlace,
   subscribePlaces,
 } from '../../src/items/places';
@@ -31,26 +32,38 @@ interface Draft {
 export default function PlacesScreen() {
   const [, setTick] = useState(0);
   const [draft, setDraft] = useState<Draft | null>(null);
+  const [modalErr, setModalErr] = useState('');
+
+  // Clear the conflict message on open/close and on every keystroke.
+  useEffect(() => setModalErr(''), [draft]);
 
   useEffect(() => subscribe(() => setTick((t) => t + 1)), []);
   useEffect(() => subscribePlaces(() => setTick((t) => t + 1)), []);
 
   const places = getPlaces();
-  const placeNames = new Set(places.map((p) => p.name.toLowerCase()));
   const counts: Record<string, number> = {};
+  const strayCounts: Record<string, number> = {};
   for (const c of getItems()) {
-    const key = placementLabel(c.placement);
-    counts[key] = (counts[key] ?? 0) + 1;
+    const label = placementLabel(c.placement);
+    // Same resolution as the rows below — id or case-insensitive name — so a
+    // case-variant placement ("cellar" → place "Cellar") counts, not strays.
+    const resolved = places.find(
+      (p) => p.id === c.placement || p.name.toLowerCase() === label.toLowerCase(),
+    );
+    if (resolved) counts[resolved.name] = (counts[resolved.name] ?? 0) + 1;
+    else if (label !== 'Unplaced')
+      strayCounts[label] = (strayCounts[label] ?? 0) + 1;
   }
   // Free-text placements on items that no saved place claims — offer to adopt them.
-  const strays = Object.keys(counts)
-    .filter((n) => n !== 'Unplaced' && !placeNames.has(n.toLowerCase()))
-    .sort();
+  const strays = Object.keys(strayCounts).sort();
 
-  const save = () => {
+  const save = async () => {
     if (!draft?.name.trim()) return;
-    const touchedItems = savePlace(draft);
-    if (touchedItems) void pushToRemote();
+    if (placeNameTaken(draft.name, draft.id)) {
+      setModalErr('A place with that name already exists.');
+      return;
+    }
+    if (await savePlace(draft)) void pushToRemote();
     setDraft(null);
   };
 
@@ -65,15 +78,14 @@ export default function PlacesScreen() {
           text: 'Delete',
           style: 'destructive',
           onPress: () => {
-            deletePlace(draft.id!);
-            setDraft(null);
+            void deletePlace(draft.id!).then(() => setDraft(null));
           },
         },
       ],
     );
   };
 
-  const countFor = (p: Place) => counts[placementLabel(p.name)] ?? 0;
+  const countFor = (p: Place) => counts[p.name] ?? 0;
 
   return (
     <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
@@ -112,7 +124,7 @@ export default function PlacesScreen() {
               <View style={styles.meta}>
                 <Text style={styles.name}>{name}</Text>
                 <Text style={styles.muted}>
-                  {counts[name]} {counts[name] === 1 ? 'item' : 'items'} · tap to save as a place
+                  {strayCounts[name]} {strayCounts[name] === 1 ? 'item' : 'items'} · tap to save as a place
                 </Text>
               </View>
               <Text style={styles.chevron}>＋</Text>
@@ -153,7 +165,12 @@ export default function PlacesScreen() {
               placeholder="Icon — one emoji (e.g. 🫙)"
               placeholderTextColor={colors.textMuted}
             />
-            <Button title="Save" onPress={save} disabled={!draft?.name.trim()} />
+            {modalErr ? <Text style={styles.error}>{modalErr}</Text> : null}
+            <Button
+              title="Save"
+              onPress={() => void save()}
+              disabled={!draft?.name.trim()}
+            />
             {draft?.id && !isDefaultPlace(draft.id) && (
               <Button title="Delete place" variant="danger" onPress={remove} />
             )}
@@ -207,6 +224,7 @@ const styles = StyleSheet.create({
     borderColor: colors.border,
   },
   sheetTitle: { color: colors.text, fontWeight: '700', fontSize: 18 },
+  error: { color: colors.danger },
   input: {
     backgroundColor: colors.bg,
     borderWidth: 1,

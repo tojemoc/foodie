@@ -311,3 +311,29 @@ export function csvImportDedupeKey(row: {
     (row.unit ?? '').trim().toLowerCase(),
   ].join('|');
 }
+
+/**
+ * Dedupe key for an item already in inventory. Runs the stored name through
+ * the same leading/trailing measure stripping the parser applies, so a legacy
+ * import that kept the pack size in the name ("rice 500g") matches a re-import
+ * parsed as "rice" 500 g. Explicit quantity/unit on the item win over the name
+ * measure, matching the parser's precedence.
+ */
+export function csvImportStoredItemKey(item: {
+  name: string;
+  placement?: string;
+  expiryDate?: string;
+  quantity?: number;
+  unit?: string;
+}): string {
+  const leading = parseLeadingQuantity(item.name);
+  const measure = parseTrailingMeasure(leading.name);
+  const explicitQty = leading.quantity ?? item.quantity;
+  return csvImportDedupeKey({
+    name: measure.name,
+    placement: item.placement,
+    expiryDate: item.expiryDate,
+    quantity: explicitQty ?? measure.quantity,
+    unit: explicitQty !== undefined ? item.unit : (item.unit ?? measure.unit),
+  });
+}
