@@ -188,8 +188,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     setSession(null);
     setGuestMode(true);
     setToken(null);
-    void writeSession(null);
-    void AsyncStorage.setItem(GUEST_MODE_KEY, '1').catch(() => {});
+    void writeSession(null)
+      .then(() => AsyncStorage.setItem(GUEST_MODE_KEY, '1'))
+      .catch(() => {});
     void useAnonymousInventory();
   }, []);
 

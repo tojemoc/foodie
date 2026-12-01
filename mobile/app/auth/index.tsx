@@ -28,21 +28,26 @@ export default function AuthScreen() {
     setError('');
     setDevCode('');
     const submittedEmail = normalizedEmail;
-    const res = await sendMagicLink(submittedEmail);
-    setLoading(false);
-    if (!res.ok) {
-      setError(res.error ?? 'Could not send magic link');
-      return;
-    }
     try {
-      await AsyncStorage.setItem(LAST_EMAIL_KEY, submittedEmail);
+      const res = await sendMagicLink(submittedEmail);
+      if (!res.ok) {
+        setError(res.error ?? 'Could not send magic link');
+        return;
+      }
+      try {
+        await AsyncStorage.setItem(LAST_EMAIL_KEY, submittedEmail);
+      } catch {
+        // Still show send confirmation — email was already delivered.
+      }
+      setCode(res.code ?? '');
+      setDevCode(res.code ?? '');
+      setSentEmail(submittedEmail);
+      setSent(true);
     } catch {
-      // Still show send confirmation — email was already delivered.
+      setError('Could not send magic link');
+    } finally {
+      setLoading(false);
     }
-    setCode(res.code ?? '');
-    setDevCode(res.code ?? '');
-    setSentEmail(submittedEmail);
-    setSent(true);
   }
 
   async function onVerify() {
