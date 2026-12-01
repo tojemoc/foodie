@@ -33,7 +33,7 @@ concurrency:
 jobs:
   publish:
     if: ${{ github.ref == 'refs/heads/main' }}
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -46,7 +46,7 @@ jobs:
           echo "::error::Publish SideStore Pages is only allowed from main (got ${DISPATCH_REF})."
           exit 1
 
-      - uses: actions/checkout@v4
+      - uses: useblacksmith/checkout@v1
         with:
           persist-credentials: false
 
