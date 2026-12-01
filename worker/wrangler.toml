@@ -24,8 +24,8 @@ new_sqlite_classes = ["MagicLinkGate"]
 
 # ── Production vars ────────────────────────────────────────────
 [vars]
-FRONTEND_ORIGIN  = "https://foodie-prod.pages.dev"
-FRONTEND_RP_ID   = "foodie-prod.pages.dev"
+FRONTEND_ORIGIN  = "https://foodie.tjm.sk"
+FRONTEND_RP_ID   = "foodie.tjm.sk"
 EMAIL_FROM       = "foodie@tjm.sk"
 EMAIL_FROM_NAME  = "Foodie Team"
 
@@ -84,8 +84,8 @@ name = "MAGIC_LINK_GATE"
 class_name = "MagicLinkGate"
 
 [env.production.vars]
-FRONTEND_ORIGIN  = "https://foodie-prod.pages.dev"
-FRONTEND_RP_ID   = "foodie-prod.pages.dev"
+FRONTEND_ORIGIN  = "https://foodie.tjm.sk"
+FRONTEND_RP_ID   = "foodie.tjm.sk"
 EMAIL_FROM       = "foodie@tjm.sk"
 EMAIL_FROM_NAME  = "Foodie Team"
 

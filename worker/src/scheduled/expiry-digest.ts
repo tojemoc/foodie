@@ -94,7 +94,7 @@ export async function runExpiryDigest(env: Env): Promise<void> {
       };
 
       if (wantEmail) {
-        const html = buildDigestHtml(expiring, env.FRONTEND_ORIGIN || 'https://foodie-prod.pages.dev');
+        const html = buildDigestHtml(expiring, env.FRONTEND_ORIGIN || 'https://foodie.tjm.sk');
         const result = await sendBrevoEmail({
           apiKey:    env.BREVO_API_KEY!,
           to:        user.email,

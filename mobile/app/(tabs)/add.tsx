@@ -4,6 +4,7 @@ import * as ImageManipulator from 'expo-image-manipulator';
 import { useCallback, useMemo, useRef, useState } from 'react';
 import {
   Image,
+  Platform,
   ScrollView,
   StyleSheet,
   Text,
@@ -91,6 +92,9 @@ export default function AddItemScreen() {
   }, []);
 
   const ensureCamera = useCallback(async () => {
+    // Web has no barcode/OCR pipeline (CameraView can't scan barcodes and
+    // ImageManipulator is native-only) — never enter the camera steps.
+    if (Platform.OS === 'web') return false;
     if (!permission?.granted) {
       const res = await requestPermission();
       return res.granted;
@@ -312,19 +316,23 @@ export default function AddItemScreen() {
 
       {step === 'choose' && (
         <View style={styles.stack}>
-          <Button
-            title="Scan barcode"
-            onPress={async () => {
-              if (await ensureCamera()) setStep('barcode');
-            }}
-          />
-          <Button
-            title="Photograph produce"
-            variant="secondary"
-            onPress={async () => {
-              if (await ensureCamera()) setStep('produce');
-            }}
-          />
+          {Platform.OS !== 'web' && (
+            <>
+              <Button
+                title="Scan barcode"
+                onPress={async () => {
+                  if (await ensureCamera()) setStep('barcode');
+                }}
+              />
+              <Button
+                title="Photograph produce"
+                variant="secondary"
+                onPress={async () => {
+                  if (await ensureCamera()) setStep('produce');
+                }}
+              />
+            </>
+          )}
           <Button
             title="Enter manually"
             variant="ghost"
@@ -481,7 +489,9 @@ export default function AddItemScreen() {
             placeholderTextColor={colors.textMuted}
             multiline
           />
-          <Button title="Rescan with camera" variant="secondary" onPress={() => setStep('expiry-cam')} />
+          {Platform.OS !== 'web' && (
+            <Button title="Rescan with camera" variant="secondary" onPress={() => setStep('expiry-cam')} />
+          )}
           <Button title="Next: placement" onPress={() => setStep('placement')} />
           <Button title="Back" variant="ghost" onPress={() => setStep('product')} />
         </View>

@@ -1,17 +1,16 @@
 # Foodie — Food & Grocery Tracker
 
-PWA + **Expo native** food / grocery tracker with passkey / magic-link auth and Cloudflare KV sync.
+**Expo** food / grocery tracker — one React Native app serves the web (`foodie.tjm.sk`), iOS and Android, with magic-link auth and Cloudflare KV sync.
 
-**Current version:** PWA `2.1.4` · Mobile `3.0.0`  
-**Stack:** Expo React Native (`mobile/`) · Vanilla TypeScript + Vite 8 PWA (repo root) · Cloudflare Worker API (`worker/`)
+**Current version:** `3.0.0`  
+**Stack:** Expo React Native + Expo Router (`mobile/`) · Cloudflare Worker API (`worker/`)
 
 ```
 foodie/
-├── mobile/                  # Expo React Native (SideStore / AltStore)
+├── mobile/                  # Expo React Native — web build + SideStore / AltStore
 │   ├── app/                 # Expo Router screens
 │   ├── src/                 # API client, sync, OCR, produce DB, product lookup
 │   └── test/
-├── src/                     # Vite + TypeScript PWA frontend
 ├── worker/                  # Cloudflare Worker (shared API)
 ├── docs/                    # SideStore playbook + AltStore source meta
 ├── scripts/                 # IPA packaging + AltStore source generator
@@ -38,9 +37,13 @@ Cardex → Foodie. Grocery flows returned: OFF lookup, OCR, placement wizard, pu
 
 PWA camera/OCR/iOS install quirks became an infinity loop. The product is being recreated as an **Expo React Native** app installable via **SideStore**, keeping the Worker API + `/items` schema stable. Inspiration from the early React PoC and the Expo layout in `tojemoc/vmp`.
 
+### 5. Expo replaces the PWA
+
+The same Expo app now also ships the web build (Expo Router static export → Cloudflare Pages); the old Vite PWA was deleted.
+
 ---
 
-## Native highlights (`mobile/`)
+## App highlights (`mobile/`)
 
 | Area | Approach |
 |---|---|
@@ -48,28 +51,27 @@ PWA camera/OCR/iOS install quirks became an infinity loop. The product is being 
 | Product lookup | Open Food Facts → Open Products Facts → Open Beauty Facts → UPCitemdb + local cache |
 | Produce photos | Bundled offline catalog (bananas etc.) + colour/label matching + quantity heuristics; user corrections stay on device |
 | Sync | Same `/items` LWW + tombstones API as the PWA (`/cards` kept as legacy alias) |
-| Auth | Magic link (passkeys remain on the web client for now) |
+| Auth | Magic link only — passkeys lived on the old PWA and were not ported |
 | Distribution | Unsigned IPA via GitHub Actions → SideStore |
 
 See [`mobile/README.md`](mobile/README.md) and [`docs/ios-sidestore-distribution-playbook.md`](docs/ios-sidestore-distribution-playbook.md).
 
 ---
 
-## PWA features that have landed
+## Features that have landed
 
 | Area | Status |
 |---|---|
-| Passkey register / login (WebAuthn) | Done |
-| Magic-link auth (Brevo) | Done |
-| JWT session + auth gate | Done |
-| Cloud-primary KV sync + localStorage offline cache | Done |
+| Magic-link auth (Brevo) + JWT session | Done |
+| Cloud-primary KV sync + offline cache | Done |
 | Last-write-wins merge + tombstones (multi-device) | Done |
-| Add / edit / delete items, search, export / import JSON | Done |
+| Add / edit / delete items, search | Done |
+| Guided add flow (barcode / produce photo / manual → expiry → placement) | Done |
 | Inventúra CSV import (`jedlo,koľko,miesto,dátum`) | Done |
-| Two-step add wizard (details → placement) | Done |
-| Camera barcode scan + Open Food Facts | Done |
-| Expiry date OCR (Tesseract.js) | Done |
-| Web Push expiry alerts + opt-in daily email digest (~8:00 local, next 7 days) | Done |
+| Camera barcode scan + Open Food Facts | Done (native only — no web scanner) |
+| Expiry date OCR (on-device ML Kit / parser) | Done (native only) |
+| Local expiry notifications + opt-in daily email digest (~8:00 local, next 7 days) | Done |
+| Web build via Expo Router static export → Cloudflare Pages | Done |
 | Staging / production CI/CD | Done |
 
 ---
@@ -119,25 +121,18 @@ wrangler secret put VAPID_PRIVATE_KEY
 wrangler secret put VAPID_PUBLIC_KEY
 ```
 
-## Local PWA + Worker
+## Local app + Worker
 
 ```bash
 # Terminal 1
 cd worker && npm run dev
 
-# Terminal 2 (repo root)
-cp .env.example .env.local   # VITE_API_URL=http://localhost:8787
-npm install --legacy-peer-deps
-npm run dev
-```
-
-## Local Expo mobile
-
-```bash
-# Terminal 1 — Worker as above
-# Terminal 2
+# Terminal 2 — web build (http://localhost:8081)
 cd mobile
-npm ci
+EXPO_PUBLIC_API_URL=http://127.0.0.1:8787 npx expo start --web
+
+# …or the native dev client
+cd mobile
 EXPO_PUBLIC_API_URL=http://127.0.0.1:8787 npx expo start
 ```
 

@@ -6,8 +6,8 @@ import type { Env } from '../types.js';
 export function allowedOrigins(env: Env): string[] {
   return [
     env.FRONTEND_ORIGIN,
-    'http://localhost:5173',
-    'http://localhost:4173',
+    'http://localhost:8081',
+    'http://127.0.0.1:8081',
   ].filter(Boolean) as string[];
 }
 

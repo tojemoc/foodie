@@ -1,7 +1,7 @@
 import * as DocumentPicker from 'expo-document-picker';
 import * as FileSystem from 'expo-file-system/legacy';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, Linking, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, Linking, Platform, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { Button, SectionTitle } from '../../src/components/Button';
 import { SyncBadge } from '../../src/components/SyncBadge';
@@ -199,16 +199,15 @@ export default function SettingsScreen() {
         type: ['text/csv', 'text/comma-separated-values', 'text/plain', '*/*'],
         copyToCacheDirectory: true,
       });
-      if (picked.canceled || !picked.assets?.[0]) {
-        setBusy(false);
-        return;
-      }
+      if (picked.canceled || !picked.assets?.[0]) return;
       const asset = picked.assets[0];
-      const text = await FileSystem.readAsStringAsync(asset.uri);
+      // expo-file-system has no web backend — the picked File carries the text.
+      const text = Platform.OS === 'web' && asset.file
+        ? await asset.file.text()
+        : await FileSystem.readAsStringAsync(asset.uri);
       const { rows, skipped } = parseInventoryCsv(text);
       if (!rows.length) {
         setStatus(`No rows imported${skipped ? ` (${skipped} skipped)` : ''}.`);
-        setBusy(false);
         return;
       }
 
@@ -270,8 +269,9 @@ export default function SettingsScreen() {
       Alert.alert('Import complete', `Added ${added} items from CSV.`);
     } catch (err) {
       setStatus(err instanceof Error ? err.message : 'Import failed');
+    } finally {
+      setBusy(false);
     }
-    setBusy(false);
   }
 
   return (
@@ -348,7 +348,9 @@ export default function SettingsScreen() {
         Push: local 8:00 reminder for items expiring within 7 days. Email: Worker
         digest to your account address (requires sign-in + sync).
       </Text>
-      {pushOn ? (
+      {Platform.OS === 'web' ? (
+        <Text style={styles.muted}>Local reminders need the native app — web uses the email recap below.</Text>
+      ) : pushOn ? (
         <Button title="Disable expiry notifications" variant="secondary" loading={busy} onPress={() => void onDisablePush()} />
       ) : (
         <Button title="Enable expiry notifications" loading={busy} onPress={() => void onEnablePush()} />
@@ -375,8 +377,8 @@ export default function SettingsScreen() {
       <SectionTitle>API</SectionTitle>
       <Text style={styles.mono}>{API_BASE}</Text>
       <Text style={styles.muted}>
-        Set EXPO_PUBLIC_API_URL when building. Passkeys stay on the web client for now;
-        native uses magic-link auth.
+        Set EXPO_PUBLIC_API_URL when building. All platforms sign in with a magic link;
+        the Worker's passkey endpoints still exist but no client uses them.
       </Text>
 
       <SectionTitle>On-device intelligence</SectionTitle>
