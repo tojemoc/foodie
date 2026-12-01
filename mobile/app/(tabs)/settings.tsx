@@ -11,6 +11,7 @@ import {
   createHousehold,
   fetchHousehold,
   fetchPrefs,
+  getToken,
   joinHousehold,
   leaveHousehold,
   updatePrefs,
@@ -23,7 +24,7 @@ import {
   csvImportStoredItemKey,
   parseInventoryCsv,
 } from '../../src/items/csvImport';
-import { DEFAULT_PLACEMENTS } from '../../src/items/types';
+import { DEFAULT_PLACEMENTS, type Session } from '../../src/items/types';
 import {
   isDailyExpiryDigestScheduled,
   notifyExpiringSoonNow,
@@ -174,8 +175,11 @@ export default function SettingsScreen() {
     setStatus(`Joined household ${code} — inventory is now shared.`);
   }
 
-  async function leaveHouseholdNow() {
-    const sess = sessionRef.current;
+  async function leaveHouseholdNow(sess: Session | null, token: string | null) {
+    if (!sess || !token || sessionRef.current !== sess || getToken() !== token) {
+      setStatus('Sign-in changed — household leave cancelled.');
+      return;
+    }
     setBusy(true);
     setStatus('');
     const res = await leaveHousehold();
@@ -192,9 +196,11 @@ export default function SettingsScreen() {
   }
 
   function confirmLeaveHousehold() {
+    const sess = sessionRef.current;
+    const token = getToken();
     const message = 'You keep a copy of the shared items, but new changes stop syncing with the household.';
     if (Platform.OS === 'web') {
-      if (window.confirm(`Leave household?\n\n${message}`)) void leaveHouseholdNow();
+      if (window.confirm(`Leave household?\n\n${message}`)) void leaveHouseholdNow(sess, token);
       return;
     }
     Alert.alert(
@@ -202,7 +208,7 @@ export default function SettingsScreen() {
       message,
       [
         { text: 'Cancel', style: 'cancel' },
-        { text: 'Leave', style: 'destructive', onPress: () => void leaveHouseholdNow() },
+        { text: 'Leave', style: 'destructive', onPress: () => void leaveHouseholdNow(sess, token) },
       ],
     );
   }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { shouldRedirectToAuth } from '../src/auth/access.ts';
+import { hasAuthCredentialForPath, shouldRedirectToAuth } from '../src/auth/access.ts';
 
 describe('shouldRedirectToAuth', () => {
   it('sends a new user to auth once session restore finishes', () => {
@@ -18,5 +18,14 @@ describe('shouldRedirectToAuth', () => {
     ]) {
       assert.equal(shouldRedirectToAuth(state), false);
     }
+  });
+});
+
+describe('hasAuthCredentialForPath', () => {
+  it('only exempts credentials on the index route', () => {
+    const params = { magic: 'token123' };
+    assert.equal(hasAuthCredentialForPath('/', params), true);
+    assert.equal(hasAuthCredentialForPath('/add', params), false);
+    assert.equal(hasAuthCredentialForPath('/settings', params), false);
   });
 });

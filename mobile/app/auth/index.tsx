@@ -14,6 +14,7 @@ export default function AuthScreen() {
   const router = useRouter();
   const [email, setEmail] = useState('');
   const [sent, setSent] = useState(false);
+  const [sentEmail, setSentEmail] = useState('');
   const [code, setCode] = useState('');
   const [devCode, setDevCode] = useState('');
   const [error, setError] = useState('');
@@ -26,19 +27,21 @@ export default function AuthScreen() {
     setLoading(true);
     setError('');
     setDevCode('');
-    const res = await sendMagicLink(normalizedEmail);
+    const submittedEmail = normalizedEmail;
+    const res = await sendMagicLink(submittedEmail);
     setLoading(false);
     if (!res.ok) {
       setError(res.error ?? 'Could not send magic link');
       return;
     }
     try {
-      await AsyncStorage.setItem(LAST_EMAIL_KEY, normalizedEmail);
+      await AsyncStorage.setItem(LAST_EMAIL_KEY, submittedEmail);
     } catch {
       // Still show send confirmation — email was already delivered.
     }
     setCode(res.code ?? '');
     setDevCode(res.code ?? '');
+    setSentEmail(submittedEmail);
     setSent(true);
   }
 
@@ -47,17 +50,23 @@ export default function AuthScreen() {
     if (!credential || loading) return;
     setLoading(true);
     setError('');
-    const res = await verifyMagicToken(credential, normalizedEmail);
-    setLoading(false);
-    if (!res.ok) {
-      setError(res.error ?? 'Verification failed');
-      return;
+    try {
+      const res = await verifyMagicToken(credential, sentEmail);
+      if (!res.ok) {
+        setError(res.error ?? 'Verification failed');
+        return;
+      }
+      router.replace('/');
+    } catch {
+      setError('Verification failed');
+    } finally {
+      setLoading(false);
     }
-    router.replace('/');
   }
 
   function resetEmail() {
     setSent(false);
+    setSentEmail('');
     setCode('');
     setDevCode('');
     setError('');
@@ -98,11 +107,16 @@ export default function AuthScreen() {
               router.replace('/');
             }}
           />
+          <Button
+            title="Already have a passcode?"
+            variant="ghost"
+            onPress={() => router.push('/auth/verify')}
+          />
         </>
       ) : (
         <>
           <Text style={styles.lead}>
-            Sign-in link sent to {normalizedEmail}. Open it on this device to
+            Sign-in link sent to {sentEmail}. Open it on this device to
             continue automatically. If needed, enter the 6-digit passcode from
             the email instead.
           </Text>
@@ -127,7 +141,7 @@ export default function AuthScreen() {
             loading={loading}
             disabled={!code.trim()}
           />
-          <Button title="Use a different email" variant="ghost" onPress={resetEmail} />
+          <Button title="Use a different email" variant="ghost" onPress={resetEmail} disabled={loading} />
         </>
       )}
     </View>
