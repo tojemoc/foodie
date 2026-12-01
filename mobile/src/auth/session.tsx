@@ -1,4 +1,6 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as SecureStore from 'expo-secure-store';
+import { Platform } from 'react-native';
 import {
   createContext,
   useCallback,
@@ -28,9 +30,20 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
+// expo-secure-store's web module is an empty stub — every call throws.
+// Session tokens go through AsyncStorage (localStorage) on web instead.
+const sessionStore = {
+  getItem: (key: string): Promise<string | null> =>
+    Platform.OS === 'web' ? AsyncStorage.getItem(key) : SecureStore.getItemAsync(key),
+  setItem: (key: string, value: string): Promise<void> =>
+    Platform.OS === 'web' ? AsyncStorage.setItem(key, value) : SecureStore.setItemAsync(key, value),
+  deleteItem: (key: string): Promise<void> =>
+    Platform.OS === 'web' ? AsyncStorage.removeItem(key) : SecureStore.deleteItemAsync(key),
+};
+
 async function readSession(): Promise<Session | null> {
   try {
-    const raw = await SecureStore.getItemAsync(SESSION_KEY);
+    const raw = await sessionStore.getItem(SESSION_KEY);
     if (!raw) return null;
     return JSON.parse(raw) as Session;
   } catch {
@@ -40,10 +53,10 @@ async function readSession(): Promise<Session | null> {
 
 async function writeSession(session: Session | null): Promise<void> {
   if (!session) {
-    await SecureStore.deleteItemAsync(SESSION_KEY);
+    await sessionStore.deleteItem(SESSION_KEY);
     return;
   }
-  await SecureStore.setItemAsync(SESSION_KEY, JSON.stringify(session));
+  await sessionStore.setItem(SESSION_KEY, JSON.stringify(session));
 }
 
 function isAuthFailure(status?: number): boolean {
