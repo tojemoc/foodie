@@ -108,7 +108,7 @@ jobs:
       EXPO_PUBLIC_FRONTEND_HOST: ${{ inputs.frontend_host }}
       FRONTEND_HOST: ${{ inputs.frontend_host }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
