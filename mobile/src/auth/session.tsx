@@ -16,10 +16,12 @@ import { loadFromStorage, selectStorageNamespace } from '../items/store';
 import { syncOnOpen } from '../items/sync';
 
 const SESSION_KEY = 'foodie_session_v3';
+const GUEST_MODE_KEY = 'foodie_guest_mode_v1';
 
 interface AuthContextValue {
   session: Session | null;
   ready: boolean;
+  guestMode: boolean;
   sendMagicLink: (
     email: string,
   ) => Promise<{ ok: boolean; error?: string; code?: string; deepLink?: string }>;
@@ -79,13 +81,18 @@ async function useAccountInventory(userId: string): Promise<void> {
 
 export function SessionProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<Session | null>(null);
+  const [guestMode, setGuestMode] = useState(false);
   const [ready, setReady] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      const stored = await readSession();
+      const [stored, storedGuestMode] = await Promise.all([
+        readSession(),
+        AsyncStorage.getItem(GUEST_MODE_KEY).catch(() => null),
+      ]);
       if (cancelled) return;
+      setGuestMode(storedGuestMode === '1');
 
       if (stored?.token && stored.userId) {
         // Restore the saved account namespace before any sync attempt.
@@ -143,6 +150,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       username: res.username,
     };
     setToken(next.token);
+    setGuestMode(false);
+    void AsyncStorage.removeItem(GUEST_MODE_KEY).catch(() => {});
     await writeSession(next);
     // Switch to the verified account namespace before sync — leave anon untouched.
     await useAccountInventory(next.userId);
@@ -160,7 +169,10 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
   const continueOffline = useCallback(() => {
     setSession(null);
+    setGuestMode(true);
     setToken(null);
+    void writeSession(null);
+    void AsyncStorage.setItem(GUEST_MODE_KEY, '1').catch(() => {});
     void useAnonymousInventory();
   }, []);
 
@@ -168,12 +180,13 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     () => ({
       session,
       ready,
+      guestMode,
       sendMagicLink,
       verifyMagicToken,
       signOut,
       continueOffline,
     }),
-    [session, ready, sendMagicLink, verifyMagicToken, signOut, continueOffline],
+    [session, ready, guestMode, sendMagicLink, verifyMagicToken, signOut, continueOffline],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

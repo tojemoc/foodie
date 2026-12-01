@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   FlatList,
   Linking,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -44,7 +45,7 @@ export default function InventoryScreen() {
   useEffect(() => subscribePlaces(() => setItemsState([...getItems()])), []);
   useEffect(() => {
     const current = Constants.expoConfig?.version ?? Constants.nativeAppVersion;
-    if (current) void checkForUpdate(current).then(setUpdate);
+    if (current && Platform.OS !== 'web') void checkForUpdate(current).then(setUpdate);
   }, []);
   useEffect(() => {
     if (params.placement) setPlace(params.placement);

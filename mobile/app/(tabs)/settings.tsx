@@ -1,7 +1,7 @@
 import * as DocumentPicker from 'expo-document-picker';
 import * as FileSystem from 'expo-file-system/legacy';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, Linking, Platform, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, Linking, Platform, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { Button, SectionTitle } from '../../src/components/Button';
 import { SyncBadge } from '../../src/components/SyncBadge';
@@ -174,7 +174,7 @@ export default function SettingsScreen() {
     setStatus(`Joined household ${code} — inventory is now shared.`);
   }
 
-  async function onLeaveHousehold() {
+  async function leaveHouseholdNow() {
     const sess = sessionRef.current;
     setBusy(true);
     setStatus('');
@@ -189,6 +189,22 @@ export default function SettingsScreen() {
     setHousehold(null);
     void syncOnOpen();
     setStatus('Left household — back to your personal inventory.');
+  }
+
+  function confirmLeaveHousehold() {
+    const message = 'You keep a copy of the shared items, but new changes stop syncing with the household.';
+    if (Platform.OS === 'web') {
+      if (window.confirm(`Leave household?\n\n${message}`)) void leaveHouseholdNow();
+      return;
+    }
+    Alert.alert(
+      'Leave household?',
+      message,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Leave', style: 'destructive', onPress: () => void leaveHouseholdNow() },
+      ],
+    );
   }
 
   async function onImportCsv() {
@@ -275,7 +291,7 @@ export default function SettingsScreen() {
   }
 
   return (
-    <View style={styles.screen}>
+    <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
       <SectionTitle>Account</SectionTitle>
       {session ? (
         <>
@@ -311,7 +327,7 @@ export default function SettingsScreen() {
                 title="Leave household"
                 variant="secondary"
                 loading={busy}
-                onPress={() => void onLeaveHousehold()}
+                onPress={confirmLeaveHousehold}
               />
             </>
           ) : (
@@ -401,12 +417,13 @@ export default function SettingsScreen() {
           void Linking.openURL('https://github.com/tojemoc/foodie').catch(() => {})
         }
       />
-    </View>
+    </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: colors.bg, padding: spacing.md, gap: spacing.sm },
+  screen: { flex: 1, backgroundColor: colors.bg },
+  content: { padding: spacing.md, paddingBottom: spacing.xl, gap: spacing.sm },
   body: { color: colors.text, lineHeight: 22 },
   syncRow: {
     flexDirection: 'row',

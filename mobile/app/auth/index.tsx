@@ -4,75 +4,132 @@ import { StyleSheet, Text, TextInput, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { Button } from '../../src/components/Button';
 import { useSession } from '../../src/auth/session';
+import { normalizeMagicCredential } from '../../src/auth/magicCredential';
 import { colors, spacing } from '../../src/theme/colors';
 
 const LAST_EMAIL_KEY = 'foodie_last_magic_email';
 
 export default function AuthScreen() {
-  const { sendMagicLink, continueOffline } = useSession();
+  const { sendMagicLink, verifyMagicToken, continueOffline } = useSession();
   const router = useRouter();
   const [email, setEmail] = useState('');
   const [sent, setSent] = useState(false);
+  const [code, setCode] = useState('');
   const [devCode, setDevCode] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
+  const normalizedEmail = email.trim().toLowerCase();
+
   async function onSend() {
+    if (loading) return;
     setLoading(true);
     setError('');
     setDevCode('');
-    const normalized = email.trim().toLowerCase();
-    const res = await sendMagicLink(normalized);
+    const res = await sendMagicLink(normalizedEmail);
     setLoading(false);
     if (!res.ok) {
       setError(res.error ?? 'Could not send magic link');
       return;
     }
     try {
-      await AsyncStorage.setItem(LAST_EMAIL_KEY, normalized);
+      await AsyncStorage.setItem(LAST_EMAIL_KEY, normalizedEmail);
     } catch {
       // Still show send confirmation — email was already delivered.
     }
+    setCode(res.code ?? '');
+    setDevCode(res.code ?? '');
     setSent(true);
-    if (res.code) setDevCode(res.code);
+  }
+
+  async function onVerify() {
+    const credential = normalizeMagicCredential(code);
+    if (!credential || loading) return;
+    setLoading(true);
+    setError('');
+    const res = await verifyMagicToken(credential, normalizedEmail);
+    setLoading(false);
+    if (!res.ok) {
+      setError(res.error ?? 'Verification failed');
+      return;
+    }
+    router.replace('/');
+  }
+
+  function resetEmail() {
+    setSent(false);
+    setCode('');
+    setDevCode('');
+    setError('');
   }
 
   return (
     <View style={styles.screen}>
       <Text style={styles.title}>Foodie</Text>
-      <Text style={styles.lead}>
-        Passwordless sign-in. We email a one-time link and a 6-digit passcode —
-        open the foodie:// link on this device, or paste the passcode on Verify.
-      </Text>
-      <TextInput
-        style={styles.input}
-        autoCapitalize="none"
-        keyboardType="email-address"
-        autoComplete="email"
-        placeholder="you@example.com"
-        placeholderTextColor={colors.textMuted}
-        value={email}
-        onChangeText={setEmail}
-      />
-      {!!error && <Text style={styles.error}>{error}</Text>}
-      {sent ? (
-        <Text style={styles.ok}>
-          {devCode
-            ? `Dev / no-email mode — passcode ${devCode}. Use Paste / open verify.`
-            : 'Link sent. Open the foodie:// link or enter the 6-digit passcode on Verify. Do not open the web link in a browser first if you want the app session.'}
-        </Text>
+      {!sent ? (
+        <>
+          <Text style={styles.lead}>
+            Sign in with a magic link to sync your inventory, or use guest mode
+            with data stored only on this device.
+          </Text>
+          <TextInput
+            style={styles.input}
+            autoCapitalize="none"
+            keyboardType="email-address"
+            autoComplete="email"
+            placeholder="you@example.com"
+            placeholderTextColor={colors.textMuted}
+            value={email}
+            onChangeText={setEmail}
+            onSubmitEditing={() => void onSend()}
+          />
+          {!!error && <Text style={styles.error}>{error}</Text>}
+          <Button
+            title="Email magic link"
+            onPress={() => void onSend()}
+            loading={loading}
+            disabled={!normalizedEmail.includes('@')}
+          />
+          <Button
+            title="Continue as guest (local only)"
+            variant="ghost"
+            onPress={() => {
+              continueOffline();
+              router.replace('/');
+            }}
+          />
+        </>
       ) : (
-        <Button title="Email magic link" onPress={() => void onSend()} loading={loading} disabled={!email.includes('@')} />
+        <>
+          <Text style={styles.lead}>
+            Sign-in link sent to {normalizedEmail}. Open it on this device to
+            continue automatically. If needed, enter the 6-digit passcode from
+            the email instead.
+          </Text>
+          {!!devCode && (
+            <Text style={styles.ok}>Dev / no-email mode — passcode {devCode} is filled in.</Text>
+          )}
+          <TextInput
+            style={styles.input}
+            autoCapitalize="none"
+            autoCorrect={false}
+            keyboardType="number-pad"
+            placeholder="6-digit passcode"
+            placeholderTextColor={colors.textMuted}
+            value={code}
+            onChangeText={setCode}
+            onSubmitEditing={() => void onVerify()}
+          />
+          {!!error && <Text style={styles.error}>{error}</Text>}
+          <Button
+            title="Sign in"
+            onPress={() => void onVerify()}
+            loading={loading}
+            disabled={!code.trim()}
+          />
+          <Button title="Use a different email" variant="ghost" onPress={resetEmail} />
+        </>
       )}
-      <Button title="Paste / open verify" variant="secondary" onPress={() => router.push('/auth/verify')} />
-      <Button
-        title="Continue offline"
-        variant="ghost"
-        onPress={() => {
-          continueOffline();
-          router.back();
-        }}
-      />
     </View>
   );
 }
