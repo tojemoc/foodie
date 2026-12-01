@@ -243,7 +243,7 @@ export async function loadFromStorage(): Promise<Item[]> {
 
   _items = nextItems;
   _tombstones = nextTombstones;
-  await AsyncStorage.setItem(tKey, JSON.stringify(_tombstones));
+  await AsyncStorage.setItem(tKey, JSON.stringify(_tombstones)).catch(() => {});
   notify();
   return _items;
 }

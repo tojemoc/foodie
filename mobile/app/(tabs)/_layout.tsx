@@ -1,5 +1,7 @@
 import FontAwesome from '@expo/vector-icons/FontAwesome';
-import { Tabs } from 'expo-router';
+import { Redirect, Tabs, useGlobalSearchParams, usePathname } from 'expo-router';
+import { hasAuthCredentialForPath, shouldRedirectToAuth } from '../../src/auth/access';
+import { useSession } from '../../src/auth/session';
 import { colors } from '../../src/theme/colors';
 
 function TabBarIcon(props: {
@@ -10,6 +12,16 @@ function TabBarIcon(props: {
 }
 
 export default function TabLayout() {
+  const { session, ready, guestMode } = useSession();
+  const params = useGlobalSearchParams();
+  const pathname = usePathname();
+  const hasAuthCredential = hasAuthCredentialForPath(pathname, params);
+
+  if (!ready) return null;
+  if (shouldRedirectToAuth({ signedIn: !!session, guestMode, hasAuthCredential })) {
+    return <Redirect href="/auth" />;
+  }
+
   return (
     <Tabs
       screenOptions={{

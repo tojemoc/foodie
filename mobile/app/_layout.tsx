@@ -38,11 +38,11 @@ export default function RootLayout() {
       <ThemeProvider value={navTheme}>
         <StatusBar style="light" />
         <Stack>
-          <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+          <Stack.Screen name="(tabs)" options={{ headerShown: false, title: 'Foodie' }} />
           <Stack.Screen name="auth/index" options={{ title: 'Sign in', presentation: 'modal' }} />
           <Stack.Screen name="auth/verify" options={{ title: 'Verify link' }} />
-          <Stack.Screen name="item/[id]" options={{ title: 'Item' }} />
-          <Stack.Screen name="trash" options={{ title: 'Trash' }} />
+          <Stack.Screen name="item/[id]" options={{ title: 'Item', headerBackTitle: 'Foodie' }} />
+          <Stack.Screen name="trash" options={{ title: 'Trash', headerBackTitle: 'Foodie' }} />
           <Stack.Screen name="+not-found" />
         </Stack>
       </ThemeProvider>

@@ -7,6 +7,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
@@ -16,10 +17,12 @@ import { loadFromStorage, selectStorageNamespace } from '../items/store';
 import { syncOnOpen } from '../items/sync';
 
 const SESSION_KEY = 'foodie_session_v3';
+const GUEST_MODE_KEY = 'foodie_guest_mode_v1';
 
 interface AuthContextValue {
   session: Session | null;
   ready: boolean;
+  guestMode: boolean;
   sendMagicLink: (
     email: string,
   ) => Promise<{ ok: boolean; error?: string; code?: string; deepLink?: string }>;
@@ -51,12 +54,18 @@ async function readSession(): Promise<Session | null> {
   }
 }
 
+let sessionWriteQueue: Promise<void> = Promise.resolve();
+
 async function writeSession(session: Session | null): Promise<void> {
-  if (!session) {
-    await sessionStore.deleteItem(SESSION_KEY);
-    return;
-  }
-  await sessionStore.setItem(SESSION_KEY, JSON.stringify(session));
+  const write = sessionWriteQueue.then(async () => {
+    if (!session) {
+      await sessionStore.deleteItem(SESSION_KEY);
+      return;
+    }
+    await sessionStore.setItem(SESSION_KEY, JSON.stringify(session));
+  });
+  sessionWriteQueue = write.catch(() => {});
+  return write;
 }
 
 function isAuthFailure(status?: number): boolean {
@@ -79,13 +88,19 @@ async function useAccountInventory(userId: string): Promise<void> {
 
 export function SessionProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<Session | null>(null);
+  const [guestMode, setGuestMode] = useState(false);
   const [ready, setReady] = useState(false);
+  const authGen = useRef(0);
 
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      const stored = await readSession();
+      const [stored, storedGuestMode] = await Promise.all([
+        readSession(),
+        AsyncStorage.getItem(GUEST_MODE_KEY).catch(() => null),
+      ]);
       if (cancelled) return;
+      setGuestMode(storedGuestMode === '1');
 
       if (stored?.token && stored.userId) {
         // Restore the saved account namespace before any sync attempt.
@@ -133,6 +148,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const verifyMagicToken = useCallback(async (token: string, email?: string) => {
+    const gen = authGen.current;
     const res = await authMagicVerify(token, email);
     if (res.error || !res.token || !res.userId) {
       return { ok: false, error: res.error ?? 'Invalid or expired link' };
@@ -142,16 +158,25 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       userId: res.userId,
       username: res.username,
     };
-    setToken(next.token);
+
+    if (gen !== authGen.current) return { ok: false, error: 'Sign-in cancelled' };
+
     await writeSession(next);
+    if (gen !== authGen.current) return { ok: false, error: 'Sign-in cancelled' };
+    setToken(next.token);
     // Switch to the verified account namespace before sync — leave anon untouched.
     await useAccountInventory(next.userId);
+    if (gen !== authGen.current) return { ok: false, error: 'Sign-in cancelled' };
+
+    setGuestMode(false);
+    void AsyncStorage.removeItem(GUEST_MODE_KEY).catch(() => {});
     setSession(next);
     void syncOnOpen();
     return { ok: true };
   }, []);
 
   const signOut = useCallback(async () => {
+    authGen.current += 1;
     setToken(null);
     await writeSession(null);
     setSession(null);
@@ -159,8 +184,13 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const continueOffline = useCallback(() => {
+    authGen.current += 1;
     setSession(null);
+    setGuestMode(true);
     setToken(null);
+    void writeSession(null)
+      .then(() => AsyncStorage.setItem(GUEST_MODE_KEY, '1'))
+      .catch(() => {});
     void useAnonymousInventory();
   }, []);
 
@@ -168,12 +198,13 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     () => ({
       session,
       ready,
+      guestMode,
       sendMagicLink,
       verifyMagicToken,
       signOut,
       continueOffline,
     }),
-    [session, ready, sendMagicLink, verifyMagicToken, signOut, continueOffline],
+    [session, ready, guestMode, sendMagicLink, verifyMagicToken, signOut, continueOffline],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
