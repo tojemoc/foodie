@@ -96,6 +96,13 @@
     ],
     "experiments": {
       "typedRoutes": true
-    }
+    },
+    "extra": {
+      "router": {},
+      "eas": {
+        "projectId": "91f659d3-804b-490c-b83e-eef19ab7815a"
+      }
+    },
+    "owner": "kubo6472"
   }
 }
