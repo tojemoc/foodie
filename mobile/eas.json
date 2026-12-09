@@ -11,5 +11,12 @@
       },
       "autoIncrement": true
     }
+  },
+  "submit": {
+    "production": {
+      "ios": {
+        "appleTeamId": "M9677S4NA9"
+      }
+    }
   }
 }
