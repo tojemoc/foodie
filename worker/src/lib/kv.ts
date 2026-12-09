@@ -160,6 +160,7 @@ export async function listHouseholdMemberIds(env: Env, code: string): Promise<st
 export async function deleteHousehold(env: Env, code: string): Promise<void> {
   await env.FOODIE_KV.delete(`household:${code}`);
   await env.FOODIE_KV.delete(`items:hh:${code}`);
+  await env.FOODIE_KV.delete(`cards:hh:${code}`);
   await env.FOODIE_KV.delete(`tombstones:hh:${code}`);
   for (const id of await listHouseholdMemberIds(env, code)) {
     await deleteHouseholdMember(env, code, id);
@@ -501,6 +502,93 @@ export async function putTombstones(
     tombstones,
     mergeTombstonesOnFlush: false,
   });
+}
+
+
+// ── Account deletion ──────────────────────────────────────────────────────────
+
+async function listKeyNames(env: Env, prefix: string): Promise<string[]> {
+  const names: string[] = [];
+  let cursor: string | undefined;
+  do {
+    const list = await env.FOODIE_KV.list({ prefix, cursor });
+    for (const { name } of list.keys) names.push(name);
+    cursor = list.list_complete ? undefined : list.cursor;
+  } while (cursor);
+  return names;
+}
+
+async function deleteKeys(env: Env, keys: Iterable<string>): Promise<void> {
+  for (const key of keys) await env.FOODIE_KV.delete(key);
+}
+
+/**
+ * Best-effort erase of every server-side record owned by an account. Shared
+ * household inventory is kept while other members remain; a household left
+ * empty by the deletion is erased with its inventory.
+ */
+export async function deleteAccountData(env: Env, user: User): Promise<void> {
+  const userId = user.id;
+  const email = user.email.trim().toLowerCase();
+
+  // Membership keys may exist without user.household when a join failed halfway,
+  // so find them by suffix instead of trusting only the user record.
+  const membershipKeys = (await listKeyNames(env, 'hhmember:'))
+    .filter((key) => key.endsWith(`:${userId}`));
+  const householdCodes = [...new Set(
+    membershipKeys.map((key) => key.slice('hhmember:'.length, -(userId.length + 1))),
+  )];
+
+  for (const code of householdCodes) await drainInventoryWrites(`hh:${code}`);
+  await drainInventoryWrites(userId);
+
+  await deleteKeys(env, membershipKeys);
+  for (const code of householdCodes) {
+    if ((await listHouseholdMemberIds(env, code)).length === 0) {
+      await deleteHousehold(env, code);
+    }
+  }
+
+  await deleteKeys(env, [
+    `items:${userId}`,
+    `cards:${userId}`,
+    `tombstones:${userId}`,
+    `prefs:${userId}`,
+    `digeststamp:${userId}`,
+  ]);
+  await deleteKeys(env, await listKeyNames(env, `pushsub:${userId}:`));
+
+  // Passkey credentials are keyed by credential id, so user-owned rows can only
+  // be found by inspecting values. Passkeys are legacy/unused; scan cost stays low.
+  for (const key of await listKeyNames(env, 'cred:')) {
+    const cred = await env.FOODIE_KV.get<Credential>(key, 'json');
+    if (cred?.userId === userId) await env.FOODIE_KV.delete(key);
+  }
+
+  // Auth challenges and magic links expire in minutes, but deletion should not
+  // wait for their TTLs because both carry the account email/user id.
+  for (const key of await listKeyNames(env, 'challenge:')) {
+    const challenge = await env.FOODIE_KV.get<ChallengeData>(key, 'json');
+    if (challenge?.userId === userId || challenge?.email === email) {
+      await env.FOODIE_KV.delete(key);
+    }
+  }
+  for (const key of await listKeyNames(env, 'magiclink:')) {
+    const magic = await env.FOODIE_KV.get<MagicLinkData>(key, 'json');
+    if (magic?.userId === userId || magic?.email === email) {
+      await env.FOODIE_KV.delete(key);
+    }
+  }
+  await deleteKeys(env, await listKeyNames(env, `magiccode:${email}:`));
+
+  const encodedEmail = encodeURIComponent(email);
+  const failedAttemptKeys = (await listKeyNames(env, 'magicfail:'))
+    .filter((key) => key.includes(`:${encodedEmail}:`));
+  await deleteKeys(env, failedAttemptKeys);
+
+  // Delete identity last so a failed erase can be retried with the same session.
+  await env.FOODIE_KV.delete(`email:${email}`);
+  await env.FOODIE_KV.delete(`user:${userId}`);
 }
 
 // ── User upsert (shared by passkey + magic link registration) ─────────────────

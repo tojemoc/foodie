@@ -11,9 +11,15 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import { authMagicSend, authMagicVerify, authMe, setToken } from '../api/client';
+import {
+  authMagicSend,
+  authMagicVerify,
+  authMe,
+  deleteAccount as apiDeleteAccount,
+  setToken,
+} from '../api/client';
 import type { Session } from '../items/types';
-import { loadFromStorage, selectStorageNamespace } from '../items/store';
+import { clearAccountStorage, loadFromStorage, selectStorageNamespace } from '../items/store';
 import { syncOnOpen } from '../items/sync';
 
 const SESSION_KEY = 'foodie_session_v3';
@@ -27,6 +33,7 @@ interface AuthContextValue {
     email: string,
   ) => Promise<{ ok: boolean; error?: string; code?: string; deepLink?: string }>;
   verifyMagicToken: (token: string, email?: string) => Promise<{ ok: boolean; error?: string }>;
+  deleteAccount: () => Promise<{ ok: boolean; error?: string; warning?: string }>;
   signOut: () => Promise<void>;
   continueOffline: () => void;
 }
@@ -183,6 +190,23 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     await useAnonymousInventory();
   }, []);
 
+  const deleteAccount = useCallback(async () => {
+    const current = session;
+    if (!current) return { ok: false, error: 'Not signed in' };
+
+    const res = await apiDeleteAccount();
+    if (res.error) return { ok: false, error: res.error };
+
+    await signOut();
+    let warning: string | undefined;
+    try {
+      await clearAccountStorage(current.userId);
+    } catch {
+      warning = 'Account deleted, but the local cache on this device could not be cleared.';
+    }
+    return { ok: true, ...(warning ? { warning } : {}) };
+  }, [session, signOut]);
+
   const continueOffline = useCallback(() => {
     authGen.current += 1;
     setSession(null);
@@ -201,10 +225,11 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       guestMode,
       sendMagicLink,
       verifyMagicToken,
+      deleteAccount,
       signOut,
       continueOffline,
     }),
-    [session, ready, guestMode, sendMagicLink, verifyMagicToken, signOut, continueOffline],
+    [session, ready, guestMode, sendMagicLink, verifyMagicToken, deleteAccount, signOut, continueOffline],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

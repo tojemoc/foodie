@@ -19,7 +19,7 @@ import { formatEuDate, parseDateInput, placementLabel } from '../../src/items/ty
 import { getPlaces } from '../../src/items/places';
 import { datesFromOcrText, recognizeTextFromImageUri } from '../../src/ocr/textRecognition';
 import type { DateExtractionResult } from '../../src/ocr/dateExtraction';
-import { lookupBarcode, rememberProduct } from '../../src/products/lookup';
+import { lookupBarcode, productAttribution, rememberProduct } from '../../src/products/lookup';
 import {
   addDaysIso,
   averageColor,
@@ -446,7 +446,9 @@ export default function AddItemScreen() {
             <TextInput style={[styles.input, styles.flex]} value={quantity} onChangeText={setQuantity} placeholder="Qty" placeholderTextColor={colors.textMuted} keyboardType="decimal-pad" />
             <TextInput style={[styles.input, styles.flex]} value={unit} onChangeText={setUnit} placeholder="Unit" placeholderTextColor={colors.textMuted} />
           </View>
-          {!!lookupSource && <Text style={styles.muted}>Source: {lookupSource}</Text>}
+          {!!lookupSource && (
+            <Text style={styles.muted}>{productAttribution(lookupSource) ?? `Source: ${lookupSource}`}</Text>
+          )}
           <Button
             title="Next: expiry"
             onPress={async () => {

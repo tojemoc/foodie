@@ -14,11 +14,11 @@
       "buildNumber": "1",
       "infoPlist": {
         "NSCameraUsageDescription": "Foodie scans barcodes, best-before dates, and produce photos.",
-        "NSPhotoLibraryUsageDescription": "Foodie can import food photos for offline recognition.",
-        "NSFaceIDUsageDescription": "Foodie uses Face ID to unlock your saved session.",
         "ITSAppUsesNonExemptEncryption": false
       },
-      "associatedDomains": ["applinks:REPLACE_WITH_FRONTEND_HOST"]
+      "associatedDomains": [
+        "applinks:foodie.tjm.sk"
+      ]
     },
     "android": {
       "package": "sk.tjm.foodie",
@@ -28,7 +28,10 @@
         "backgroundImage": "./assets/images/android-icon-background.png",
         "monochromeImage": "./assets/images/android-icon-monochrome.png"
       },
-      "permissions": ["CAMERA", "android.permission.CAMERA"],
+      "permissions": [
+        "CAMERA",
+        "android.permission.CAMERA"
+      ],
       "intentFilters": [
         {
           "action": "VIEW",
@@ -36,7 +39,7 @@
           "data": [
             {
               "scheme": "https",
-              "host": "REPLACE_WITH_FRONTEND_HOST",
+              "host": "foodie.tjm.sk",
               "pathPrefix": "/auth"
             },
             {
@@ -45,7 +48,10 @@
               "pathPrefix": "/verify"
             }
           ],
-          "category": ["BROWSABLE", "DEFAULT"]
+          "category": [
+            "BROWSABLE",
+            "DEFAULT"
+          ]
         }
       ]
     },
@@ -84,11 +90,6 @@
     ],
     "experiments": {
       "typedRoutes": true
-    },
-    "extra": {
-      "eas": {
-        "projectId": "local-foodie-sidestore"
-      }
     }
   }
 }

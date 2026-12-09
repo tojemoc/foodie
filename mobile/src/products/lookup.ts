@@ -143,6 +143,22 @@ const PROVIDERS: Array<(barcode: string) => Promise<ProductInfo | null>> = [
   fetchUpcItemDb,
 ];
 
+
+export function productAttribution(source: string): string | null {
+  const base = source.replace(/\+cache$/, '');
+  if (base === 'openfoodfacts') {
+    return 'Contains data from Open Food Facts, available under the Open Database License. Images © Open Food Facts contributors, CC BY-SA.';
+  }
+  if (base === 'openproductsfacts') {
+    return 'Contains data from Open Products Facts, available under the Open Database License. Images © Open Products Facts contributors, CC BY-SA.';
+  }
+  if (base === 'openbeautyfacts') {
+    return 'Contains data from Open Beauty Facts, available under the Open Database License. Images © Open Beauty Facts contributors, CC BY-SA.';
+  }
+  if (base === 'upcitemdb') return 'Source: UPCitemdb';
+  return null;
+}
+
 /**
  * Multi-source barcode lookup with offline cache.
  * Never calls an LLM — only public product databases + local cache.

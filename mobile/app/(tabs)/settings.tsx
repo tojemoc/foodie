@@ -33,6 +33,7 @@ import {
   unregisterDailyExpiryDigest,
 } from '../../src/notifications/expiryAlerts';
 import { PRODUCE_CATALOG } from '../../src/produce/catalog';
+import { isAppStoreBuild } from '../../src/distribution';
 import { colors, spacing } from '../../src/theme/colors';
 
 function deviceTimezone(): string {
@@ -44,7 +45,7 @@ function deviceTimezone(): string {
 }
 
 export default function SettingsScreen() {
-  const { session, signOut } = useSession();
+  const { session, signOut, deleteAccount } = useSession();
   const router = useRouter();
   const count = getItems().length;
   const [pushOn, setPushOn] = useState(false);
@@ -213,6 +214,44 @@ export default function SettingsScreen() {
     );
   }
 
+  async function deleteAccountNow(sess: Session | null, token: string | null) {
+    if (!sess || !token || sessionRef.current !== sess || getToken() !== token) {
+      setStatus('Sign-in changed — account deletion cancelled.');
+      return;
+    }
+    setBusy(true);
+    setStatus('');
+    const res = await deleteAccount();
+    setBusy(false);
+    if (!res.ok) {
+      setStatus(res.error ?? 'Could not delete account');
+      return;
+    }
+    await unregisterDailyExpiryDigest().catch(() => {});
+    setHousehold(null);
+    setEmailOn(false);
+    setPushOn(false);
+    setStatus(res.warning ?? 'Account deleted. You are now using local-only mode.');
+  }
+
+  function confirmDeleteAccount() {
+    const sess = sessionRef.current;
+    const token = getToken();
+    const message = 'This permanently deletes your Foodie account, cloud inventory, preferences, and sign-in data. Items already shared with a household stay visible to remaining members. Local account data and expiry notifications on this device are removed.';
+    if (Platform.OS === 'web') {
+      if (window.confirm(`Delete account?\n\n${message}`)) void deleteAccountNow(sess, token);
+      return;
+    }
+    Alert.alert(
+      'Delete account?',
+      message,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Delete permanently', style: 'destructive', onPress: () => void deleteAccountNow(sess, token) },
+      ],
+    );
+  }
+
   async function onImportCsv() {
     setBusy(true);
     setStatus('');
@@ -306,7 +345,8 @@ export default function SettingsScreen() {
             <SyncBadge />
           </View>
           <Button title="Sync now" onPress={() => void syncOnOpen()} />
-          <Button title="Sign out" variant="danger" onPress={() => void signOut()} />
+          <Button title="Sign out" variant="secondary" onPress={() => void signOut()} />
+          <Button title="Delete account" variant="danger" loading={busy} onPress={confirmDeleteAccount} />
         </>
       ) : (
         <>
@@ -394,6 +434,11 @@ export default function SettingsScreen() {
       <Text style={styles.muted}>
         CSV columns: jedlo, koľko, miesto, dátum — e.g. 2x oatly,1 l,pantry,6.6.2027
       </Text>
+      <Button
+        title="Privacy policy & data sources"
+        variant="ghost"
+        onPress={() => router.push('/privacy')}
+      />
       {!!status && <Text style={styles.status}>{status}</Text>}
 
       <SectionTitle>API</SectionTitle>
@@ -411,18 +456,22 @@ export default function SettingsScreen() {
       </Text>
       <Text style={styles.muted}>Inventory items on device: {count}</Text>
 
-      <SectionTitle>SideStore</SectionTitle>
-      <Text style={styles.body}>
-        Unsigned IPAs from GitHub Actions install through SideStore. Add the AltStore
-        source from the project Pages URL after the first mobile release publish.
-      </Text>
-      <Button
-        title="Open Foodie on GitHub"
-        variant="ghost"
-        onPress={() =>
-          void Linking.openURL('https://github.com/tojemoc/foodie').catch(() => {})
-        }
-      />
+      {!isAppStoreBuild && (
+        <>
+          <SectionTitle>SideStore</SectionTitle>
+          <Text style={styles.body}>
+            Unsigned IPAs from GitHub Actions install through SideStore. Add the AltStore
+            source from the project Pages URL after the first mobile release publish.
+          </Text>
+          <Button
+            title="Open Foodie on GitHub"
+            variant="ghost"
+            onPress={() =>
+              void Linking.openURL('https://github.com/tojemoc/foodie').catch(() => {})
+            }
+          />
+        </>
+      )}
     </ScrollView>
   );
 }

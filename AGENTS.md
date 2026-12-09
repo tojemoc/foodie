@@ -73,4 +73,5 @@ cd mobile && EXPO_PUBLIC_API_URL=http://127.0.0.1:8787 npx expo start
 - Staging: push to `main` → `.github/workflows/staging.yml`
 - Production: tag `v*` → `.github/workflows/release.yml`
 - Mobile IPA: workflow_dispatch → `.github/workflows/mobile-artifacts.yml`
+- App Store/EAS: `mobile/eas.json` production sets `EXPO_PUBLIC_APP_STORE=1` (hides SideStore/update-download UI) and the production Worker URL. After `eas login`/`eas init`, use `eas build --platform ios --profile production` then `eas submit --platform ios`. Universal Links still need the real Apple Team ID in the AASA file.
 - Cron digest: hourly `[triggers] crons = ["0 * * * *"]` in `worker/wrangler.toml` — delivers around 08:00 in each user’s `prefs.timezone` (default `Europe/Bratislava`) for items expiring within 7 days; email requires `prefs.emailDigest`

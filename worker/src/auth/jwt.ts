@@ -1,4 +1,5 @@
 import type { Env }                     from '../types.js';
+import { getUser }                      from '../lib/kv.js';
 import { b64url, base64urlDecode, bufferToBase64url } from '../lib/encoding.js';
 
 const TOKEN_TTL_SECONDS = 60 * 60 * 24 * 30; // 30 days
@@ -52,6 +53,7 @@ export async function verifyToken(request: Request, env: Env): Promise<TokenResu
 
     const payload = JSON.parse(new TextDecoder().decode(base64urlDecode(pB64))) as { exp: number; sub: string };
     if (payload.exp < Math.floor(Date.now() / 1000)) return { error: 'Token expired' };
+    if (!(await getUser(env, payload.sub))) return { error: 'Account not found' };
 
     return { userId: payload.sub };
   } catch {

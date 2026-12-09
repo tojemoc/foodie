@@ -2,6 +2,7 @@ import type { Env }          from './types.js';
 import { corsHeaders, jsonResponse } from './lib/http.js';
 import { registerBegin, registerFinish, loginBegin, loginFinish } from './auth/passkey.js';
 import { magicSend, magicVerify }    from './auth/magic.js';
+import { deleteAccount }             from './auth/delete-account.js';
 import { verifyToken }               from './auth/jwt.js';
 import { getItems, setItems, getCardsLegacy, setCardsLegacy } from './items.js';
 import { getVapidPublicKey, pushSubscribe, pushUnsubscribe } from './push.js';
@@ -42,6 +43,7 @@ export default {
       else if (pathname === '/auth/magic/verify' && request.method === 'POST') response = await magicVerify(request, env);
 
       // ── Session ─────────────────────────────────────────────────────────────
+      else if (pathname === '/auth/account' && request.method === 'DELETE') response = await deleteAccount(request, env);
       else if (pathname === '/auth/me' && request.method === 'GET') {
         const { userId, error } = await verifyToken(request, env);
         if (error || !userId) response = jsonResponse({ error: error ?? 'Unauthorized' }, 401, env);

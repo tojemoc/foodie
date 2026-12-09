@@ -1,3 +1,5 @@
+import { isAppStoreBuild } from '../distribution';
+
 export const UPDATE_FEED_URL = 'https://tojemoc.github.io/foodie/downloads.json';
 export const UPDATE_FALLBACK_URL = 'https://tojemoc.github.io/foodie/';
 
@@ -36,6 +38,7 @@ export interface UpdateInfo {
 
 /** Resolves null on offline, bad payload, or no newer release. */
 export async function checkForUpdate(currentVersion: string): Promise<UpdateInfo | null> {
+  if (isAppStoreBuild) return null;
   try {
     const res = await fetch(UPDATE_FEED_URL);
     const data: unknown = await res.json();
