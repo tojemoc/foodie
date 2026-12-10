@@ -117,6 +117,11 @@ export default function AuthScreen() {
             variant="ghost"
             onPress={() => router.push('/auth/verify')}
           />
+          <Button
+            title="Privacy policy"
+            variant="ghost"
+            onPress={() => router.push('/privacy')}
+          />
         </>
       ) : (
         <>

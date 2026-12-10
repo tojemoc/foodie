@@ -11,9 +11,15 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import { authMagicSend, authMagicVerify, authMe, setToken } from '../api/client';
+import {
+  authMagicSend,
+  authMagicVerify,
+  authMe,
+  deleteAccount as apiDeleteAccount,
+  setToken,
+} from '../api/client';
 import type { Session } from '../items/types';
-import { loadFromStorage, selectStorageNamespace } from '../items/store';
+import { clearAccountStorage, loadFromStorage, selectStorageNamespace } from '../items/store';
 import { syncOnOpen } from '../items/sync';
 
 const SESSION_KEY = 'foodie_session_v3';
@@ -27,6 +33,7 @@ interface AuthContextValue {
     email: string,
   ) => Promise<{ ok: boolean; error?: string; code?: string; deepLink?: string }>;
   verifyMagicToken: (token: string, email?: string) => Promise<{ ok: boolean; error?: string }>;
+  deleteAccount: () => Promise<{ ok: boolean; error?: string; warning?: string }>;
   signOut: () => Promise<void>;
   continueOffline: () => void;
 }
@@ -91,6 +98,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const [guestMode, setGuestMode] = useState(false);
   const [ready, setReady] = useState(false);
   const authGen = useRef(0);
+  const sessionRef = useRef<Session | null>(session);
+  sessionRef.current = session;
 
   useEffect(() => {
     let cancelled = false;
@@ -178,10 +187,54 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const signOut = useCallback(async () => {
     authGen.current += 1;
     setToken(null);
-    await writeSession(null);
+    let failure: unknown;
+    try {
+      await writeSession(null);
+    } catch (err) {
+      failure = err;
+    }
     setSession(null);
-    await useAnonymousInventory();
+    try {
+      await useAnonymousInventory();
+    } catch (err) {
+      failure ??= err;
+    }
+    if (failure) throw failure;
   }, []);
+
+  const deleteAccount = useCallback(async () => {
+    const current = session;
+    if (!current) return { ok: false, error: 'Not signed in' };
+
+    let res = await apiDeleteAccount(current.token);
+    for (let attempt = 0; res.deletionPending && attempt < 20; attempt++) {
+      // Scan cursors are KV keys; spacing retries avoids the same-key write limit.
+      await new Promise((resolve) => setTimeout(resolve, 1100));
+      res = await apiDeleteAccount(current.token);
+    }
+    if (res.error) return { ok: false, error: res.error };
+
+    const warnings: string[] = [];
+    const active = sessionRef.current;
+    const stillActive =
+      active?.userId === current.userId && active?.token === current.token;
+    if (stillActive) {
+      try {
+        await signOut();
+      } catch {
+        warnings.push('sign-out cleanup failed on this device');
+      }
+    }
+    try {
+      await clearAccountStorage(current.userId);
+    } catch {
+      warnings.push('the local account cache could not be cleared');
+    }
+    const warning = warnings.length
+      ? `Account deleted, but ${warnings.join(' and ')}.`
+      : undefined;
+    return { ok: true, ...(warning ? { warning } : {}) };
+  }, [session, signOut]);
 
   const continueOffline = useCallback(() => {
     authGen.current += 1;
@@ -201,10 +254,11 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       guestMode,
       sendMagicLink,
       verifyMagicToken,
+      deleteAccount,
       signOut,
       continueOffline,
     }),
-    [session, ready, guestMode, sendMagicLink, verifyMagicToken, signOut, continueOffline],
+    [session, ready, guestMode, sendMagicLink, verifyMagicToken, deleteAccount, signOut, continueOffline],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

@@ -191,6 +191,13 @@ export function purgeTombstone(id: string): void {
   notify();
 }
 
+export async function clearAccountStorage(userId: string): Promise<void> {
+  await AsyncStorage.multiRemove([
+    `foodie_v3_items:user:${userId}`,
+    `foodie_v3_tombstones:user:${userId}`,
+  ]);
+}
+
 export async function loadFromStorage(): Promise<Item[]> {
   const gen = _generation;
   const mut = _mutations;

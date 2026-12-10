@@ -7,8 +7,27 @@ import type {
 export const getUser = (env: Env, userId: string) =>
   env.FOODIE_KV.get<User>(`user:${userId}`, 'json');
 
-export const putUser = (env: Env, user: User) =>
-  env.FOODIE_KV.put(`user:${user.id}`, JSON.stringify(user));
+export class AccountDeletedError extends Error {
+  constructor() {
+    super('Account was deleted');
+    this.name = 'AccountDeletedError';
+  }
+}
+
+export const putUser = async (env: Env, user: User): Promise<void> => {
+  const deletionKey = `userdeletion:${user.id}`;
+  const before = await env.FOODIE_KV.get<{ state?: string }>(deletionKey, 'json');
+  if (before?.state === 'deleted') throw new AccountDeletedError();
+  await env.FOODIE_KV.put(`user:${user.id}`, JSON.stringify(user));
+  // Close the non-transactional KV race: a household mutation that started
+  // before deletion can land after it. The durable deletion marker makes that
+  // write self-correct instead of resurrecting the account.
+  const after = await env.FOODIE_KV.get<{ state?: string }>(deletionKey, 'json');
+  if (after?.state === 'deleted') {
+    await env.FOODIE_KV.delete(`user:${user.id}`);
+    throw new AccountDeletedError();
+  }
+};
 
 export const getUserIdByEmail = (env: Env, email: string) =>
   env.FOODIE_KV.get(`email:${email}`);
@@ -39,6 +58,7 @@ export async function getUserPrefs(env: Env, userId: string): Promise<UserPrefs>
 }
 
 export async function putUserPrefs(env: Env, userId: string, prefs: UserPrefs): Promise<void> {
+  if (await isAccountWriteFenced(env, userId)) throw new AccountDeletedError();
   await env.FOODIE_KV.put(`prefs:${userId}`, JSON.stringify(prefs));
 }
 
@@ -160,6 +180,7 @@ export async function listHouseholdMemberIds(env: Env, code: string): Promise<st
 export async function deleteHousehold(env: Env, code: string): Promise<void> {
   await env.FOODIE_KV.delete(`household:${code}`);
   await env.FOODIE_KV.delete(`items:hh:${code}`);
+  await env.FOODIE_KV.delete(`cards:hh:${code}`);
   await env.FOODIE_KV.delete(`tombstones:hh:${code}`);
   for (const id of await listHouseholdMemberIds(env, code)) {
     await deleteHouseholdMember(env, code, id);
@@ -186,6 +207,7 @@ export async function copyInventory(
   env: Env,
   fromOwner: string,
   toOwner: string,
+  actorUserId?: string,
 ): Promise<void> {
   if (fromOwner === toOwner) return;
   // `items:` preferred, legacy `cards:` fallback — same rule as getItems.
@@ -213,6 +235,7 @@ export async function copyInventory(
     items,
     tombstones,
     mergeTombstonesOnFlush: true,
+    actorUserId,
   });
 }
 
@@ -285,6 +308,7 @@ export function mergeItemsByVersion(a: Item[], b: Item[]): Item[] {
  */
 type PendingWrite = {
   env: Env;
+  actorUserIds: string[];
   items?: Item[];
   tombstones?: Tombstone[];
   /**
@@ -305,12 +329,16 @@ function enqueueWrite(
     items?: Item[];
     tombstones?: Tombstone[];
     mergeTombstonesOnFlush?: boolean;
+    actorUserId?: string;
   },
 ): Promise<void> {
   return new Promise((resolve, reject) => {
     const existing = pendingWrites.get(userId);
     if (existing) {
       existing.env = patch.env;
+      if (patch.actorUserId && !existing.actorUserIds.includes(patch.actorUserId)) {
+        existing.actorUserIds.push(patch.actorUserId);
+      }
       if (patch.items !== undefined) existing.items = patch.items;
       if (patch.tombstones !== undefined) {
         existing.tombstones = patch.tombstones;
@@ -321,6 +349,7 @@ function enqueueWrite(
     } else {
       pendingWrites.set(userId, {
         env: patch.env,
+        actorUserIds: patch.actorUserId ? [patch.actorUserId] : [],
         items: patch.items,
         tombstones: patch.tombstones,
         mergeTombstonesOnFlush: patch.mergeTombstonesOnFlush,
@@ -344,6 +373,7 @@ export async function putItems(
     tombstones,
     // Item batches re-merge against KV on flush so coalesced POSTs cannot drop deletes.
     mergeTombstonesOnFlush: tombstones !== undefined ? true : undefined,
+    actorUserId: userId,
   });
 }
 
@@ -368,6 +398,11 @@ async function flushInventoryWrites(userId: string): Promise<void> {
       const batch = pendingWrites.get(userId)!;
       pendingWrites.delete(userId);
       try {
+        for (const actorUserId of batch.actorUserIds) {
+          if (await isAccountWriteFenced(batch.env, actorUserId)) {
+            throw new AccountDeletedError();
+          }
+        }
         // Merge tombstones first — the merged set gates which merged items persist.
         let mergedTombstones: Tombstone[] | undefined;
         if (batch.tombstones !== undefined) {
@@ -500,7 +535,172 @@ export async function putTombstones(
     env,
     tombstones,
     mergeTombstonesOnFlush: false,
+    actorUserId: userId,
   });
+}
+
+
+// ── Account deletion ──────────────────────────────────────────────────────────
+
+async function listKeyNames(env: Env, prefix: string): Promise<string[]> {
+  const names: string[] = [];
+  let cursor: string | undefined;
+  do {
+    const list = await env.FOODIE_KV.list({ prefix, cursor });
+    for (const { name } of list.keys) names.push(name);
+    cursor = list.list_complete ? undefined : list.cursor;
+  } while (cursor);
+  return names;
+}
+
+
+
+export class AccountDeletionIncomplete extends Error {
+  constructor() {
+    super('Account deletion needs another retry');
+    this.name = 'AccountDeletionIncomplete';
+  }
+}
+
+async function scanDeleteUserRecords(
+  env: Env,
+  prefix: string,
+  stateKey: string,
+  matches: (value: unknown) => boolean,
+): Promise<void> {
+  const state = (await env.FOODIE_KV.get<{ cursor?: string }>(stateKey, 'json')) ?? {};
+  const listed = await env.FOODIE_KV.list({ prefix, cursor: state.cursor, limit: 100 });
+  for (const { name } of listed.keys) {
+    if (matches(await env.FOODIE_KV.get(name, 'json'))) await env.FOODIE_KV.delete(name);
+  }
+  if (!listed.list_complete) {
+    await env.FOODIE_KV.put(stateKey, JSON.stringify({ cursor: listed.cursor }));
+    throw new AccountDeletionIncomplete();
+  }
+  await env.FOODIE_KV.delete(stateKey);
+}
+
+async function deleteKeys(env: Env, keys: Iterable<string>): Promise<void> {
+  for (const key of keys) await env.FOODIE_KV.delete(key);
+}
+
+export async function deleteAccountData(env: Env, user: User): Promise<void> {
+  const fenceKey = accountWriteFenceKey(user.id);
+  if (!(await env.FOODIE_KV.get(fenceKey))) {
+    await env.FOODIE_KV.put(fenceKey, '1', { expirationTtl: 24 * 60 * 60 });
+  }
+  try {
+    await deleteAccountDataInner(env, user);
+  } catch (err) {
+    // Keep the fence across bounded-scan continuation; other failures leave the
+    // account active, so normal saves must resume.
+    if (!(err instanceof AccountDeletionIncomplete)) {
+      await env.FOODIE_KV.delete(fenceKey).catch(() => {});
+    }
+    throw err;
+  }
+}
+
+async function putDeletedMarker(env: Env, key: string): Promise<void> {
+  const value = JSON.stringify({ state: 'deleted' });
+  const options = { expirationTtl: 24 * 60 * 60 };
+  try {
+    await env.FOODIE_KV.put(key, value, options);
+  } catch (err) {
+    // KV allows roughly one write per second to the same key. Concurrent or
+    // rapid retry deletion must not strand identity removal behind that limit.
+    await new Promise((resolve) => setTimeout(resolve, 1100));
+    const existing = await env.FOODIE_KV.get<{ state?: string }>(key, 'json');
+    if (existing?.state !== 'deleted') await env.FOODIE_KV.put(key, value, options);
+  }
+}
+
+function accountWriteFenceKey(userId: string): string {
+  return `userwritefence:${userId}`;
+}
+
+async function isAccountWriteFenced(env: Env, userId: string): Promise<boolean> {
+  const [fence, deleted] = await Promise.all([
+    env.FOODIE_KV.get(accountWriteFenceKey(userId)),
+    env.FOODIE_KV.get<{ state?: string }>(`userdeletion:${userId}`, 'json'),
+  ]);
+  return fence !== null || deleted?.state === 'deleted';
+}
+
+/**
+ * Best-effort erase of every server-side record owned by an account. Shared
+ * household inventory is kept while other members remain; a household left
+ * empty by the deletion is erased with its inventory.
+ */
+async function deleteAccountDataInner(env: Env, user: User): Promise<void> {
+  const userId = user.id;
+  const email = user.email.trim().toLowerCase();
+  const cleanupKey = `deletehouseholds:${userId}`;
+  const deletionKey = `userdeletion:${userId}`;
+  // Membership keys may exist without user.household when a join failed halfway,
+  // so find them by suffix instead of trusting only the user record. Persist the
+  // targets first: after membership keys are erased they cannot be rediscovered.
+  const persistedCodes = (await env.FOODIE_KV.get<string[]>(cleanupKey, 'json')) ?? [];
+  const leaveCleanup = await env.FOODIE_KV.get<{ code?: string }>(`leavecleanup:${userId}`, 'json');
+  const membershipKeys = (await listKeyNames(env, 'hhmember:'))
+    .filter((key) => key.endsWith(`:${userId}`));
+  const householdCodes = [...new Set([
+    ...persistedCodes,
+    ...(leaveCleanup?.code ? [leaveCleanup.code] : []),
+    ...(user.household ? [user.household] : []),
+    ...membershipKeys.map((key) => key.slice('hhmember:'.length, -(userId.length + 1))),
+  ])];
+  if (householdCodes.length) await env.FOODIE_KV.put(cleanupKey, JSON.stringify(householdCodes));
+
+  for (const code of householdCodes) await drainInventoryWrites(`hh:${code}`);
+  await drainInventoryWrites(userId);
+
+  await deleteKeys(env, membershipKeys);
+  for (const code of householdCodes) {
+    if ((await listHouseholdMemberIds(env, code)).length === 0) {
+      await deleteHousehold(env, code);
+    }
+  }
+  await env.FOODIE_KV.delete(cleanupKey);
+
+  await deleteKeys(env, [
+    `items:${userId}`,
+    `cards:${userId}`,
+    `tombstones:${userId}`,
+    `prefs:${userId}`,
+    `digeststamp:${userId}`,
+    `leavecleanup:${userId}`,
+  ]);
+  await deleteKeys(env, await listKeyNames(env, `pushsub:${userId}:`));
+
+  // Passkey credentials are keyed by credential id, so user-owned rows can only
+  // be found by inspecting values. Passkeys are legacy/unused; scan cost stays low.
+  await scanDeleteUserRecords(env, 'cred:', `deletescan:cred:${userId}`, (value) =>
+    (value as Credential | null)?.userId === userId,
+  );
+
+  // Auth challenges and magic links expire in minutes, but deletion should not
+  // wait for their TTLs because both carry the account email/user id.
+  await scanDeleteUserRecords(env, 'challenge:', `deletescan:challenge:${userId}`, (value) => {
+    const challenge = value as ChallengeData | null;
+    return challenge?.userId === userId || challenge?.email === email;
+  });
+  await scanDeleteUserRecords(env, 'magiclink:', `deletescan:magiclink:${userId}`, (value) => {
+    const magic = value as MagicLinkData | null;
+    return magic?.userId === userId || magic?.email === email;
+  });
+  await deleteKeys(env, await listKeyNames(env, `magiccode:${email}:`));
+
+  const encodedEmail = encodeURIComponent(email);
+  const failedAttemptKeys = (await listKeyNames(env, 'magicfail:'))
+    .filter((key) => key.includes(`:${encodedEmail}:`));
+  await deleteKeys(env, failedAttemptKeys);
+
+  // Mark deletion before removing identity: concurrent user upserts check this
+  // after writing and undo themselves instead of resurrecting the account.
+  await putDeletedMarker(env, deletionKey);
+  await env.FOODIE_KV.delete(`email:${email}`);
+  await env.FOODIE_KV.delete(`user:${userId}`);
 }
 
 // ── User upsert (shared by passkey + magic link registration) ─────────────────

@@ -33,6 +33,7 @@ import {
   unregisterDailyExpiryDigest,
 } from '../../src/notifications/expiryAlerts';
 import { PRODUCE_CATALOG } from '../../src/produce/catalog';
+import { isAppStoreBuild } from '../../src/distribution';
 import { colors, spacing } from '../../src/theme/colors';
 
 function deviceTimezone(): string {
@@ -44,7 +45,7 @@ function deviceTimezone(): string {
 }
 
 export default function SettingsScreen() {
-  const { session, signOut } = useSession();
+  const { session, signOut, deleteAccount } = useSession();
   const router = useRouter();
   const count = getItems().length;
   const [pushOn, setPushOn] = useState(false);
@@ -52,6 +53,7 @@ export default function SettingsScreen() {
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState('');
   const [household, setHousehold] = useState<HouseholdInfo | null>(null);
+  const [notificationCleanupFailed, setNotificationCleanupFailed] = useState(false);
   const [joinCode, setJoinCode] = useState('');
   /** Bumped on every household mutation and refresh — a stale in-flight
    *  /household response is dropped instead of overwriting newer state. */
@@ -213,6 +215,73 @@ export default function SettingsScreen() {
     );
   }
 
+  async function cleanupDeletedAccountNotifications(): Promise<boolean> {
+    try {
+      await unregisterDailyExpiryDigest();
+      setPushOn(false);
+      setNotificationCleanupFailed(false);
+      return true;
+    } catch {
+      setNotificationCleanupFailed(true);
+      return false;
+    }
+  }
+
+  async function deleteAccountNow(sess: Session | null, token: string | null) {
+    if (!sess || !token || sessionRef.current !== sess || getToken() !== token) {
+      setStatus('Sign-in changed — account deletion cancelled.');
+      return;
+    }
+    setBusy(true);
+    setStatus('');
+    try {
+      const res = await deleteAccount();
+      if (!res.ok) {
+        setStatus(res.error ?? 'Could not delete account');
+        return;
+      }
+      const notificationsCleaned = await cleanupDeletedAccountNotifications();
+      const active = sessionRef.current;
+      const differentSessionActive = !!active && (
+        active.userId !== sess.userId || active.token !== token
+      );
+      if (!differentSessionActive) {
+        setHousehold(null);
+        setEmailOn(false);
+      }
+      const warnings = [res.warning];
+      if (!notificationsCleaned) {
+        warnings.push('Expiry-notification cleanup failed on this device.');
+      }
+      setStatus(
+        warnings.filter(Boolean).join(' ') ||
+          (differentSessionActive
+            ? 'Account deleted. The current signed-in account was left unchanged.'
+            : 'Account deleted. You are now using local-only mode.'),
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function confirmDeleteAccount() {
+    const sess = sessionRef.current;
+    const token = getToken();
+    const message = 'This permanently deletes your Foodie account, cloud inventory, preferences, and sign-in data. Items already shared with a household stay visible to remaining members. Local account data and expiry notifications on this device are removed.';
+    if (Platform.OS === 'web') {
+      if (window.confirm(`Delete account?\n\n${message}`)) void deleteAccountNow(sess, token);
+      return;
+    }
+    Alert.alert(
+      'Delete account?',
+      message,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Delete permanently', style: 'destructive', onPress: () => void deleteAccountNow(sess, token) },
+      ],
+    );
+  }
+
   async function onImportCsv() {
     setBusy(true);
     setStatus('');
@@ -306,7 +375,22 @@ export default function SettingsScreen() {
             <SyncBadge />
           </View>
           <Button title="Sync now" onPress={() => void syncOnOpen()} />
-          <Button title="Sign out" variant="danger" onPress={() => void signOut()} />
+          <Button
+            title="Sign out"
+            variant="secondary"
+            onPress={() =>
+              void signOut().catch(() =>
+                setStatus('Signed out, but local session cleanup failed on this device.'))
+            }
+          />
+          <Button title="Delete account" variant="danger" loading={busy} onPress={confirmDeleteAccount} />
+          {notificationCleanupFailed && (
+            <Button
+              title="Retry notification cleanup"
+              variant="secondary"
+              onPress={() => void cleanupDeletedAccountNotifications()}
+            />
+          )}
         </>
       ) : (
         <>
@@ -314,6 +398,13 @@ export default function SettingsScreen() {
             Working offline. Sign in with a magic link to sync via the Foodie Worker.
           </Text>
           <Button title="Sign in" onPress={() => router.push('/auth')} />
+          {notificationCleanupFailed && (
+            <Button
+              title="Retry notification cleanup"
+              variant="secondary"
+              onPress={() => void cleanupDeletedAccountNotifications()}
+            />
+          )}
         </>
       )}
 
@@ -394,6 +485,11 @@ export default function SettingsScreen() {
       <Text style={styles.muted}>
         CSV columns: jedlo, koľko, miesto, dátum — e.g. 2x oatly,1 l,pantry,6.6.2027
       </Text>
+      <Button
+        title="Privacy policy & data sources"
+        variant="ghost"
+        onPress={() => router.push('/privacy')}
+      />
       {!!status && <Text style={styles.status}>{status}</Text>}
 
       <SectionTitle>API</SectionTitle>
@@ -411,18 +507,22 @@ export default function SettingsScreen() {
       </Text>
       <Text style={styles.muted}>Inventory items on device: {count}</Text>
 
-      <SectionTitle>SideStore</SectionTitle>
-      <Text style={styles.body}>
-        Unsigned IPAs from GitHub Actions install through SideStore. Add the AltStore
-        source from the project Pages URL after the first mobile release publish.
-      </Text>
-      <Button
-        title="Open Foodie on GitHub"
-        variant="ghost"
-        onPress={() =>
-          void Linking.openURL('https://github.com/tojemoc/foodie').catch(() => {})
-        }
-      />
+      {!isAppStoreBuild && (
+        <>
+          <SectionTitle>SideStore</SectionTitle>
+          <Text style={styles.body}>
+            Unsigned IPAs from GitHub Actions install through SideStore. Add the AltStore
+            source from the project Pages URL after the first mobile release publish.
+          </Text>
+          <Button
+            title="Open Foodie on GitHub"
+            variant="ghost"
+            onPress={() =>
+              void Linking.openURL('https://github.com/tojemoc/foodie').catch(() => {})
+            }
+          />
+        </>
+      )}
     </ScrollView>
   );
 }

@@ -1,0 +1,11 @@
+{
+  "applinks": {
+    "apps": [],
+    "details": [
+      {
+        "appID": "M9677S4NA9.sk.tjm.foodie",
+        "paths": ["/auth/*"]
+      }
+    ]
+  }
+}

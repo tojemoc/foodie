@@ -1,4 +1,5 @@
 import type { Env }                     from '../types.js';
+import { getUser }                      from '../lib/kv.js';
 import { b64url, base64urlDecode, bufferToBase64url } from '../lib/encoding.js';
 
 const TOKEN_TTL_SECONDS = 60 * 60 * 24 * 30; // 30 days
@@ -34,6 +35,7 @@ export async function verifyToken(request: Request, env: Env): Promise<TokenResu
   const token = auth.replace(/^Bearer\s+/i, '');
   if (!token) return { error: 'Missing token' };
 
+  let payload: { exp: number; sub: string };
   try {
     const parts = token.split('.');
     const hB64  = parts[0];
@@ -50,11 +52,12 @@ export async function verifyToken(request: Request, env: Env): Promise<TokenResu
     );
     if (!valid) return { error: 'Invalid token' };
 
-    const payload = JSON.parse(new TextDecoder().decode(base64urlDecode(pB64))) as { exp: number; sub: string };
-    if (payload.exp < Math.floor(Date.now() / 1000)) return { error: 'Token expired' };
-
-    return { userId: payload.sub };
+    payload = JSON.parse(new TextDecoder().decode(base64urlDecode(pB64))) as { exp: number; sub: string };
   } catch {
     return { error: 'Malformed token' };
   }
+
+  if (payload.exp < Math.floor(Date.now() / 1000)) return { error: 'Token expired' };
+  if (!(await getUser(env, payload.sub))) return { error: 'Account not found' };
+  return { userId: payload.sub };
 }

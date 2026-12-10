@@ -19,9 +19,11 @@ async function request<T extends object>(
   path: string,
   method: string,
   body?: unknown,
+  authToken?: string,
 ): Promise<T & { error?: string; status?: number }> {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  if (_token) headers.Authorization = `Bearer ${_token}`;
+  const token = authToken ?? _token;
+  if (token) headers.Authorization = `Bearer ${token}`;
 
   try {
     const res = await fetch(`${API_BASE}${path}`, {
@@ -72,6 +74,9 @@ export const authMagicVerify = (token: string, email?: string) =>
 
 export const authMe = () =>
   request<{ id: string; username: string; email: string }>('/auth/me', 'GET');
+
+export const deleteAccount = (token?: string) =>
+  request<{ ok: boolean; deletionPending?: boolean }>('/auth/account', 'DELETE', undefined, token);
 
 export interface UserPrefs {
   emailDigest: boolean;

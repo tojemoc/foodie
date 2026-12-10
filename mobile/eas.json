@@ -1,0 +1,22 @@
+{
+  "cli": {
+    "version": ">= 16.0.0",
+    "appVersionSource": "remote"
+  },
+  "build": {
+    "production": {
+      "env": {
+        "EXPO_PUBLIC_APP_STORE": "1",
+        "EXPO_PUBLIC_API_URL": "https://foodie-api.tojemoc.workers.dev"
+      },
+      "autoIncrement": true
+    }
+  },
+  "submit": {
+    "production": {
+      "ios": {
+        "appleTeamId": "M9677S4NA9"
+      }
+    }
+  }
+}
