@@ -98,6 +98,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const [guestMode, setGuestMode] = useState(false);
   const [ready, setReady] = useState(false);
   const authGen = useRef(0);
+  const sessionRef = useRef<Session | null>(session);
+  sessionRef.current = session;
 
   useEffect(() => {
     let cancelled = false;
@@ -185,9 +187,19 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const signOut = useCallback(async () => {
     authGen.current += 1;
     setToken(null);
-    await writeSession(null);
+    let failure: unknown;
+    try {
+      await writeSession(null);
+    } catch (err) {
+      failure = err;
+    }
     setSession(null);
-    await useAnonymousInventory();
+    try {
+      await useAnonymousInventory();
+    } catch (err) {
+      failure ??= err;
+    }
+    if (failure) throw failure;
   }, []);
 
   const deleteAccount = useCallback(async () => {
@@ -197,13 +209,25 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     const res = await apiDeleteAccount();
     if (res.error) return { ok: false, error: res.error };
 
-    await signOut();
-    let warning: string | undefined;
+    const warnings: string[] = [];
+    const active = sessionRef.current;
+    const stillActive =
+      active?.userId === current.userId && active?.token === current.token;
+    if (stillActive) {
+      try {
+        await signOut();
+      } catch {
+        warnings.push('sign-out cleanup failed on this device');
+      }
+    }
     try {
       await clearAccountStorage(current.userId);
     } catch {
-      warning = 'Account deleted, but the local cache on this device could not be cleared.';
+      warnings.push('the local account cache could not be cleared');
     }
+    const warning = warnings.length
+      ? `Account deleted, but ${warnings.join(' and ')}.`
+      : undefined;
     return { ok: true, ...(warning ? { warning } : {}) };
   }, [session, signOut]);
 

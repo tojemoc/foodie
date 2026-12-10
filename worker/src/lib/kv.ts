@@ -7,8 +7,27 @@ import type {
 export const getUser = (env: Env, userId: string) =>
   env.FOODIE_KV.get<User>(`user:${userId}`, 'json');
 
-export const putUser = (env: Env, user: User) =>
-  env.FOODIE_KV.put(`user:${user.id}`, JSON.stringify(user));
+export class AccountDeletedError extends Error {
+  constructor() {
+    super('Account was deleted');
+    this.name = 'AccountDeletedError';
+  }
+}
+
+export const putUser = async (env: Env, user: User): Promise<void> => {
+  const deletionKey = `userdeletion:${user.id}`;
+  const before = await env.FOODIE_KV.get<{ state?: string }>(deletionKey, 'json');
+  if (before?.state === 'deleted') throw new AccountDeletedError();
+  await env.FOODIE_KV.put(`user:${user.id}`, JSON.stringify(user));
+  // Close the non-transactional KV race: a household mutation that started
+  // before deletion can land after it. The durable deletion marker makes that
+  // write self-correct instead of resurrecting the account.
+  const after = await env.FOODIE_KV.get<{ state?: string }>(deletionKey, 'json');
+  if (after?.state === 'deleted') {
+    await env.FOODIE_KV.delete(`user:${user.id}`);
+    throw new AccountDeletedError();
+  }
+};
 
 export const getUserIdByEmail = (env: Env, email: string) =>
   env.FOODIE_KV.get(`email:${email}`);
@@ -530,14 +549,23 @@ async function deleteKeys(env: Env, keys: Iterable<string>): Promise<void> {
 export async function deleteAccountData(env: Env, user: User): Promise<void> {
   const userId = user.id;
   const email = user.email.trim().toLowerCase();
+  const cleanupKey = `deletehouseholds:${userId}`;
+  const deletionKey = `userdeletion:${userId}`;
+  await env.FOODIE_KV.put(deletionKey, JSON.stringify({ state: 'deleting' }), {
+    expirationTtl: 24 * 60 * 60,
+  });
 
   // Membership keys may exist without user.household when a join failed halfway,
-  // so find them by suffix instead of trusting only the user record.
+  // so find them by suffix instead of trusting only the user record. Persist the
+  // targets first: after membership keys are erased they cannot be rediscovered.
+  const persistedCodes = (await env.FOODIE_KV.get<string[]>(cleanupKey, 'json')) ?? [];
   const membershipKeys = (await listKeyNames(env, 'hhmember:'))
     .filter((key) => key.endsWith(`:${userId}`));
-  const householdCodes = [...new Set(
-    membershipKeys.map((key) => key.slice('hhmember:'.length, -(userId.length + 1))),
-  )];
+  const householdCodes = [...new Set([
+    ...persistedCodes,
+    ...membershipKeys.map((key) => key.slice('hhmember:'.length, -(userId.length + 1))),
+  ])];
+  if (householdCodes.length) await env.FOODIE_KV.put(cleanupKey, JSON.stringify(householdCodes));
 
   for (const code of householdCodes) await drainInventoryWrites(`hh:${code}`);
   await drainInventoryWrites(userId);
@@ -548,6 +576,7 @@ export async function deleteAccountData(env: Env, user: User): Promise<void> {
       await deleteHousehold(env, code);
     }
   }
+  await env.FOODIE_KV.delete(cleanupKey);
 
   await deleteKeys(env, [
     `items:${userId}`,
@@ -586,7 +615,11 @@ export async function deleteAccountData(env: Env, user: User): Promise<void> {
     .filter((key) => key.includes(`:${encodedEmail}:`));
   await deleteKeys(env, failedAttemptKeys);
 
-  // Delete identity last so a failed erase can be retried with the same session.
+  // Mark deletion before removing identity: concurrent user upserts check this
+  // after writing and undo themselves instead of resurrecting the account.
+  await env.FOODIE_KV.put(deletionKey, JSON.stringify({ state: 'deleted' }), {
+    expirationTtl: 24 * 60 * 60,
+  });
   await env.FOODIE_KV.delete(`email:${email}`);
   await env.FOODIE_KV.delete(`user:${userId}`);
 }

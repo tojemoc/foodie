@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { issueToken, verifyToken } from '../src/auth/jwt.ts';
-import { deleteAccountData } from '../src/lib/kv.ts';
+import { deleteAccount as deleteAccountEndpoint } from '../src/auth/delete-account.ts';
+import { deleteAccountData, putUser } from '../src/lib/kv.ts';
 import type { User } from '../src/types.ts';
 
 class MemoryKV {
@@ -103,6 +104,34 @@ describe('deleteAccountData', () => {
     assert.equal(kv.data.has('magiclink:other'), true);
   });
 
+
+
+  it('resumes persisted household cleanup after membership keys are gone', async () => {
+    const kv = new MemoryKV();
+    seed(kv, 'user:u1', user);
+    seed(kv, 'email:jakub@example.com', 'u1');
+    seed(kv, 'deletehouseholds:u1', ['ABC123']);
+    seed(kv, 'household:ABC123', { code: 'ABC123' });
+    seed(kv, 'items:hh:ABC123', [{ id: 'milk' }]);
+
+    await deleteAccountData(envWith(kv), user);
+
+    assert.equal(kv.data.has('deletehouseholds:u1'), false);
+    assert.equal(kv.data.has('household:ABC123'), false);
+    assert.equal(kv.data.has('items:hh:ABC123'), false);
+  });
+
+  it('does not let a later user upsert resurrect a deleted account', async () => {
+    const kv = new MemoryKV();
+    seed(kv, 'user:u1', user);
+    seed(kv, 'email:jakub@example.com', 'u1');
+    const env = envWith(kv);
+
+    await deleteAccountData(env, user);
+    await assert.rejects(() => putUser(env, user), /Account was deleted/);
+    assert.equal(kv.data.has('user:u1'), false);
+  });
+
   it('keeps shared inventory when another household member remains', async () => {
     const kv = new MemoryKV();
     seed(kv, 'user:u1', user);
@@ -134,5 +163,57 @@ describe('verifyToken account existence', () => {
     assert.equal((await verifyToken(request(), env)).userId, 'u1');
     kv.data.delete('user:u1');
     assert.equal((await verifyToken(request(), env)).error, 'Account not found');
+  });
+});
+
+
+describe('delete account endpoint retries', () => {
+  function authedDelete(token: string) {
+    return new Request('https://worker.test/auth/account', {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+  }
+
+  it('treats a valid token for an already-absent account as idempotent success', async () => {
+    const kv = new MemoryKV();
+    seed(kv, 'user:u1', user);
+    const env = envWith(kv);
+    const token = await issueToken('u1', env);
+    kv.data.delete('user:u1');
+
+    const res = await deleteAccountEndpoint(authedDelete(token), env);
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), { ok: true, alreadyDeleted: true });
+  });
+
+  it('keeps arbitrary authentication failures as errors', async () => {
+    const kv = new MemoryKV();
+    const res = await deleteAccountEndpoint(
+      new Request('https://worker.test/auth/account', { method: 'DELETE' }),
+      envWith(kv),
+    );
+    assert.equal(res.status, 401);
+  });
+});
+
+describe('verifyToken lookup failures', () => {
+  it('propagates KV lookup errors instead of reporting a malformed token', async () => {
+    class FailingKV extends MemoryKV {
+      override async get(key: string, type?: string) {
+        if (key.startsWith('user:')) throw new Error('KV unavailable');
+        return super.get(key, type);
+      }
+    }
+    const kv = new FailingKV();
+    const env = envWith(kv);
+    const token = await issueToken('u1', env);
+
+    await assert.rejects(
+      () => verifyToken(new Request('https://worker.test', {
+        headers: { Authorization: `Bearer ${token}` },
+      }), env),
+      /KV unavailable/,
+    );
   });
 });

@@ -65,7 +65,7 @@ cd mobile && EXPO_PUBLIC_API_URL=http://127.0.0.1:8787 npx expo start
 - `npx expo export --platform web` → `mobile/dist` (what the Pages deploys ship)
 - Camera barcode scan, produce photo + OCR are native-only — the Add flow hides them on `Platform.OS === 'web'`; keep that guard when editing `app/(tabs)/add.tsx`
 - `expo-notifications` calls are guarded for web in `src/notifications/expiryAlerts.ts`
-- Magic-link emails land on `/?magic=`; `app/(tabs)/index.tsx` forwards it to `/auth/verify`
+- Magic-link emails use browser-only `/?magic=` plus a separate `/auth/verify` Universal Link; `app/(tabs)/index.tsx` forwards the browser token to `/auth/verify`
 - Auth: magic link + deep link `foodie://` / Universal Links. No passkeys (they were PWA-only).
 - SideStore: see `docs/ios-sidestore-distribution-playbook.md`. IPA builds need the macOS job in `mobile-artifacts.yml` (`macos-26` / Xcode 26.4+ for Expo SDK 57).
 

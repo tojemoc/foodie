@@ -145,7 +145,7 @@ const PROVIDERS: Array<(barcode: string) => Promise<ProductInfo | null>> = [
 
 
 export function productAttribution(source: string): string | null {
-  const base = source.replace(/\+cache$/, '');
+  const base = source.replace(/(?:\+cache)+$/, '');
   if (base === 'openfoodfacts') {
     return 'Contains data from Open Food Facts, available under the Open Database License. Images © Open Food Facts contributors, CC BY-SA.';
   }

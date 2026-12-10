@@ -53,6 +53,7 @@ export default function SettingsScreen() {
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState('');
   const [household, setHousehold] = useState<HouseholdInfo | null>(null);
+  const [notificationCleanupFailed, setNotificationCleanupFailed] = useState(false);
   const [joinCode, setJoinCode] = useState('');
   /** Bumped on every household mutation and refresh — a stale in-flight
    *  /household response is dropped instead of overwriting newer state. */
@@ -214,6 +215,18 @@ export default function SettingsScreen() {
     );
   }
 
+  async function cleanupDeletedAccountNotifications(): Promise<boolean> {
+    try {
+      await unregisterDailyExpiryDigest();
+      setPushOn(false);
+      setNotificationCleanupFailed(false);
+      return true;
+    } catch {
+      setNotificationCleanupFailed(true);
+      return false;
+    }
+  }
+
   async function deleteAccountNow(sess: Session | null, token: string | null) {
     if (!sess || !token || sessionRef.current !== sess || getToken() !== token) {
       setStatus('Sign-in changed — account deletion cancelled.');
@@ -221,17 +234,26 @@ export default function SettingsScreen() {
     }
     setBusy(true);
     setStatus('');
-    const res = await deleteAccount();
-    setBusy(false);
-    if (!res.ok) {
-      setStatus(res.error ?? 'Could not delete account');
-      return;
+    try {
+      const res = await deleteAccount();
+      if (!res.ok) {
+        setStatus(res.error ?? 'Could not delete account');
+        return;
+      }
+      const notificationsCleaned = await cleanupDeletedAccountNotifications();
+      setHousehold(null);
+      setEmailOn(false);
+      const warnings = [res.warning];
+      if (!notificationsCleaned) {
+        warnings.push('Expiry-notification cleanup failed on this device.');
+      }
+      setStatus(
+        warnings.filter(Boolean).join(' ') ||
+          'Account deleted. You are now using local-only mode.',
+      );
+    } finally {
+      setBusy(false);
     }
-    await unregisterDailyExpiryDigest().catch(() => {});
-    setHousehold(null);
-    setEmailOn(false);
-    setPushOn(false);
-    setStatus(res.warning ?? 'Account deleted. You are now using local-only mode.');
   }
 
   function confirmDeleteAccount() {
@@ -345,8 +367,22 @@ export default function SettingsScreen() {
             <SyncBadge />
           </View>
           <Button title="Sync now" onPress={() => void syncOnOpen()} />
-          <Button title="Sign out" variant="secondary" onPress={() => void signOut()} />
+          <Button
+            title="Sign out"
+            variant="secondary"
+            onPress={() =>
+              void signOut().catch(() =>
+                setStatus('Signed out, but local session cleanup failed on this device.'))
+            }
+          />
           <Button title="Delete account" variant="danger" loading={busy} onPress={confirmDeleteAccount} />
+          {notificationCleanupFailed && (
+            <Button
+              title="Retry notification cleanup"
+              variant="secondary"
+              onPress={() => void cleanupDeletedAccountNotifications()}
+            />
+          )}
         </>
       ) : (
         <>
@@ -354,6 +390,13 @@ export default function SettingsScreen() {
             Working offline. Sign in with a magic link to sync via the Foodie Worker.
           </Text>
           <Button title="Sign in" onPress={() => router.push('/auth')} />
+          {notificationCleanupFailed && (
+            <Button
+              title="Retry notification cleanup"
+              variant="secondary"
+              onPress={() => void cleanupDeletedAccountNotifications()}
+            />
+          )}
         </>
       )}
 

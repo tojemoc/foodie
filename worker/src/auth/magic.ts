@@ -114,6 +114,7 @@ export async function magicSend(request: Request, env: Env): Promise<Response> {
   // Trusted frontend origin only — never echo the request Origin into emailed links.
   const origin = (env.FRONTEND_ORIGIN || 'https://foodie.tjm.sk').replace(/\/$/, '');
   const webUrl   = `${origin}/?magic=${encodeURIComponent(token)}`;
+  const appUrl   = `${origin}/auth/verify?token=${encodeURIComponent(token)}`;
   const deepLink = `foodie://auth/verify?token=${encodeURIComponent(token)}`;
 
   if (!env.BREVO_API_KEY) {
@@ -126,6 +127,7 @@ export async function magicSend(request: Request, env: Env): Promise<Response> {
       code,
       token,
       deepLink,
+      appUrl,
       webUrl,
       emailConfigured: false,
     }, 200, env);
@@ -137,7 +139,7 @@ export async function magicSend(request: Request, env: Env): Promise<Response> {
     fromEmail: env.EMAIL_FROM      || 'foodie@tjm.sk',
     fromName:  env.EMAIL_FROM_NAME || 'Foodie',
     subject:   'Your Foodie sign-in link',
-    html:      buildEmailHtml({ webUrl, deepLink, code }),
+    html:      buildEmailHtml({ webUrl, appUrl, deepLink, code }),
   });
 
   if (!result.ok) {
@@ -184,8 +186,8 @@ export async function magicVerify(request: Request, env: Env): Promise<Response>
   return jsonResponse({ token: jwtToken, userId: data.userId, username: user.username }, 200, env);
 }
 
-function buildEmailHtml(opts: { webUrl: string; deepLink: string; code: string }): string {
-  const { webUrl, deepLink, code } = opts;
+function buildEmailHtml(opts: { webUrl: string; appUrl: string; deepLink: string; code: string }): string {
+  const { webUrl, appUrl, deepLink, code } = opts;
   return `
     <div style="font-family:system-ui,sans-serif;max-width:480px;margin:0 auto;padding:32px 24px;background:#f9f9fb;border-radius:12px">
       <h1 style="font-size:24px;font-weight:700;margin:0 0 8px;color:#0a0a0f">Sign in to Foodie</h1>
@@ -204,7 +206,13 @@ function buildEmailHtml(opts: { webUrl: string; deepLink: string; code: string }
         ${code}
       </p>
       <p style="color:#555;margin:0 0 8px;line-height:1.6">
-        SideStore / native testing — open Foodie directly:
+        Foodie installed — open the app:
+      </p>
+      <p style="margin:0 0 20px">
+        <a href="${appUrl}" style="color:#7c6dfa;word-break:break-all">${appUrl}</a>
+      </p>
+      <p style="color:#555;margin:0 0 8px;line-height:1.6">
+        SideStore / native testing fallback:
       </p>
       <p style="margin:0 0 24px">
         <a href="${deepLink}" style="color:#7c6dfa;word-break:break-all">${deepLink}</a>

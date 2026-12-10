@@ -5,6 +5,9 @@ import { deleteAccountData, getUser } from '../lib/kv.js';
 
 export async function deleteAccount(request: Request, env: Env): Promise<Response> {
   const { userId, error } = await verifyToken(request, env);
+  if (error === 'Account not found') {
+    return jsonResponse({ ok: true, alreadyDeleted: true }, 200, env);
+  }
   if (error || !userId) return jsonResponse({ error: error ?? 'Unauthorized' }, 401, env);
 
   const user = await getUser(env, userId);

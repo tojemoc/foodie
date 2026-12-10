@@ -41,7 +41,7 @@ export default function PrivacyScreen() {
       </Section>
 
       <Section title="Retention and deletion">
-        Account data is kept while your account exists. Deleted inventory items can remain in trash/tombstone form for up to 30 days so other devices can synchronize the deletion. You can delete your account in Settings → Delete account. This removes your cloud account, personal inventory, preferences, sign-in credentials, push subscriptions, and local account cache on the device used for deletion. You can also contact foodie@tjm.sk with privacy questions.
+        Account data is kept while your account exists. Tombstone cleanup runs when inventory data is synchronized or written, so deleted-item snapshots are normally removed after about 30 days; inactive accounts can retain them longer until the next sync or write. Deleting your account removes them immediately. You can delete your account in Settings → Delete account. This removes your cloud account, personal inventory, preferences, sign-in credentials, push subscriptions, and local account cache on the device used for deletion. You can also contact foodie@tjm.sk with privacy questions.
       </Section>
 
       <Section title="Your choices">
