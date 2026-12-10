@@ -180,20 +180,35 @@ export async function lookupBarcode(barcode: string): Promise<ProductInfo | null
   return null;
 }
 
+function sourceBase(source: string): string {
+  return source.replace(/(?:\+cache)+$/, '');
+}
+
+export function mergeCachedProduct(
+  existing: ProductInfo | undefined,
+  product: ProductInfo,
+): ProductInfo {
+  const source = product.source || existing?.source || 'manual';
+  const keepExistingImage = !!existing?.imageUrl
+    && !!existing.source
+    && sourceBase(existing.source) === sourceBase(source);
+  return {
+    ...existing,
+    ...product,
+    // A retained provider image must keep that provider's attribution. Manual
+    // or differently sourced entries only keep an explicitly supplied image.
+    imageUrl: product.imageUrl ?? (keepExistingImage ? existing?.imageUrl : undefined),
+    category: product.category ?? existing?.category,
+    quantityHint: product.quantityHint ?? existing?.quantityHint,
+    brand: product.brand ?? existing?.brand,
+    source,
+  };
+}
+
 export async function rememberProduct(barcode: string, product: ProductInfo): Promise<void> {
   const cleaned = barcode.replace(/[^\dA-Za-z]/g, '');
   if (!cleaned) return;
   const map = await readCache();
-  const existing = map[cleaned]?.product;
-  const merged: ProductInfo = {
-    ...existing,
-    ...product,
-    // Keep prior provider fields when a manual save omits them.
-    imageUrl: product.imageUrl ?? existing?.imageUrl,
-    category: product.category ?? existing?.category,
-    quantityHint: product.quantityHint ?? existing?.quantityHint,
-    brand: product.brand ?? existing?.brand,
-    source: product.source || existing?.source || 'manual',
-  };
+  const merged = mergeCachedProduct(map[cleaned]?.product, product);
   await cacheSet(cleaned, merged);
 }

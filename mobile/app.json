@@ -35,13 +35,7 @@
       "intentFilters": [
         {
           "action": "VIEW",
-          "autoVerify": true,
           "data": [
-            {
-              "scheme": "https",
-              "host": "foodie.tjm.sk",
-              "pathPrefix": "/auth"
-            },
             {
               "scheme": "foodie",
               "host": "auth",

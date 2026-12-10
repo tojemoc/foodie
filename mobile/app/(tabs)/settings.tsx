@@ -241,15 +241,23 @@ export default function SettingsScreen() {
         return;
       }
       const notificationsCleaned = await cleanupDeletedAccountNotifications();
-      setHousehold(null);
-      setEmailOn(false);
+      const active = sessionRef.current;
+      const differentSessionActive = !!active && (
+        active.userId !== sess.userId || active.token !== token
+      );
+      if (!differentSessionActive) {
+        setHousehold(null);
+        setEmailOn(false);
+      }
       const warnings = [res.warning];
       if (!notificationsCleaned) {
         warnings.push('Expiry-notification cleanup failed on this device.');
       }
       setStatus(
         warnings.filter(Boolean).join(' ') ||
-          'Account deleted. You are now using local-only mode.',
+          (differentSessionActive
+            ? 'Account deleted. The current signed-in account was left unchanged.'
+            : 'Account deleted. You are now using local-only mode.'),
       );
     } finally {
       setBusy(false);

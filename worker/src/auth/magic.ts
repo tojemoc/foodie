@@ -212,7 +212,7 @@ function buildEmailHtml(opts: { webUrl: string; appUrl: string; deepLink: string
         <a href="${appUrl}" style="color:#7c6dfa;word-break:break-all">${appUrl}</a>
       </p>
       <p style="color:#555;margin:0 0 8px;line-height:1.6">
-        SideStore / native testing fallback:
+        SideStore direct link (foodie://):
       </p>
       <p style="margin:0 0 24px">
         <a href="${deepLink}" style="color:#7c6dfa;word-break:break-all">${deepLink}</a>

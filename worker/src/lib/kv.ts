@@ -541,6 +541,20 @@ async function deleteKeys(env: Env, keys: Iterable<string>): Promise<void> {
   for (const key of keys) await env.FOODIE_KV.delete(key);
 }
 
+async function putDeletedMarker(env: Env, key: string): Promise<void> {
+  const value = JSON.stringify({ state: 'deleted' });
+  const options = { expirationTtl: 24 * 60 * 60 };
+  try {
+    await env.FOODIE_KV.put(key, value, options);
+  } catch (err) {
+    // KV allows roughly one write per second to the same key. Concurrent or
+    // rapid retry deletion must not strand identity removal behind that limit.
+    await new Promise((resolve) => setTimeout(resolve, 1100));
+    const existing = await env.FOODIE_KV.get<{ state?: string }>(key, 'json');
+    if (existing?.state !== 'deleted') await env.FOODIE_KV.put(key, value, options);
+  }
+}
+
 /**
  * Best-effort erase of every server-side record owned by an account. Shared
  * household inventory is kept while other members remain; a household left
@@ -551,10 +565,6 @@ export async function deleteAccountData(env: Env, user: User): Promise<void> {
   const email = user.email.trim().toLowerCase();
   const cleanupKey = `deletehouseholds:${userId}`;
   const deletionKey = `userdeletion:${userId}`;
-  await env.FOODIE_KV.put(deletionKey, JSON.stringify({ state: 'deleting' }), {
-    expirationTtl: 24 * 60 * 60,
-  });
-
   // Membership keys may exist without user.household when a join failed halfway,
   // so find them by suffix instead of trusting only the user record. Persist the
   // targets first: after membership keys are erased they cannot be rediscovered.
@@ -563,6 +573,7 @@ export async function deleteAccountData(env: Env, user: User): Promise<void> {
     .filter((key) => key.endsWith(`:${userId}`));
   const householdCodes = [...new Set([
     ...persistedCodes,
+    ...(user.household ? [user.household] : []),
     ...membershipKeys.map((key) => key.slice('hhmember:'.length, -(userId.length + 1))),
   ])];
   if (householdCodes.length) await env.FOODIE_KV.put(cleanupKey, JSON.stringify(householdCodes));
@@ -617,9 +628,7 @@ export async function deleteAccountData(env: Env, user: User): Promise<void> {
 
   // Mark deletion before removing identity: concurrent user upserts check this
   // after writing and undo themselves instead of resurrecting the account.
-  await env.FOODIE_KV.put(deletionKey, JSON.stringify({ state: 'deleted' }), {
-    expirationTtl: 24 * 60 * 60,
-  });
+  await putDeletedMarker(env, deletionKey);
   await env.FOODIE_KV.delete(`email:${email}`);
   await env.FOODIE_KV.delete(`user:${userId}`);
 }

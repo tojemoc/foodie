@@ -132,6 +132,50 @@ describe('deleteAccountData', () => {
     assert.equal(kv.data.has('user:u1'), false);
   });
 
+
+
+  it('uses user.household when the membership key is missing', async () => {
+    const kv = new MemoryKV();
+    const householdUser = { ...user, household: 'ABC123' };
+    seed(kv, 'user:u1', householdUser);
+    seed(kv, 'email:jakub@example.com', 'u1');
+    seed(kv, 'household:ABC123', { code: 'ABC123' });
+    seed(kv, 'items:hh:ABC123', [{ id: 'milk' }]);
+
+    await deleteAccountData(envWith(kv), householdUser);
+
+    assert.equal(kv.data.has('household:ABC123'), false);
+    assert.equal(kv.data.has('items:hh:ABC123'), false);
+  });
+
+  it('writes the deletion marker once and retries a rate-limited write', async () => {
+    class RateLimitedKV extends MemoryKV {
+      markerWrites = 0;
+      failNext = true;
+
+      override async put(key: string, value: string) {
+        if (key === 'userdeletion:u1') {
+          this.markerWrites++;
+          if (this.failNext) {
+            this.failNext = false;
+            throw new Error('KV rate limit exceeded');
+          }
+        }
+        return super.put(key, value);
+      }
+    }
+    const kv = new RateLimitedKV();
+    seed(kv, 'user:u1', user);
+    seed(kv, 'email:jakub@example.com', 'u1');
+
+    await deleteAccountData(envWith(kv), user);
+
+    assert.equal(kv.markerWrites, 2);
+    assert.equal(kv.data.has('user:u1'), false);
+    assert.equal(kv.data.has('email:jakub@example.com'), false);
+    assert.equal(JSON.parse(kv.data.get('userdeletion:u1') ?? '{}').state, 'deleted');
+  }, { timeout: 3000 });
+
   it('keeps shared inventory when another household member remains', async () => {
     const kv = new MemoryKV();
     seed(kv, 'user:u1', user);
