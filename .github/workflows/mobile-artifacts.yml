@@ -54,7 +54,7 @@ env:
 
 jobs:
   validate-mobile:
-    runs-on: blacksmith-4vcpu-ubuntu-2604
+    runs-on: self-hosted
     defaults:
       run:
         working-directory: mobile
@@ -278,7 +278,7 @@ jobs:
   build-android:
     if: ${{ inputs.build_android }}
     needs: validate-mobile
-    runs-on: blacksmith-4vcpu-ubuntu-2604
+    runs-on: self-hosted
     timeout-minutes: 45
     defaults:
       run:
@@ -396,7 +396,7 @@ jobs:
     needs:
       - build-ios
       - build-android
-    runs-on: blacksmith-4vcpu-ubuntu-2604
+    runs-on: self-hosted
     # Serialize AltStore feed generation → Pages deploy with the manual
     # publish-sidestore-pages workflow. Workflow-level concurrency above still
     # gates the rest of Mobile artifacts (build/validate) per ref.

@@ -7,7 +7,7 @@ on:
 
 jobs:
   deploy-worker-production:
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: self-hosted
     name: Deploy Worker (production)
     steps:
       - uses: useblacksmith/checkout@v1
@@ -36,7 +36,7 @@ jobs:
           command:          deploy --env production
 
   deploy-frontend-production:
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: self-hosted
     name: Deploy Frontend (production)
     needs: deploy-worker-production
     steps:
