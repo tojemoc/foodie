@@ -22,7 +22,7 @@ export default function PrivacyScreen() {
   return (
     <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
       <Text style={styles.title}>Foodie privacy policy</Text>
-      <Text style={styles.muted}>Effective 9 December 2026</Text>
+      <Text style={styles.muted}>Effective 10 December 2026</Text>
 
       <Section title="What Foodie stores">
         Guest mode keeps your inventory only on your device. When you sign in, Foodie stores your email address, internal account id, account creation time, inventory items, deleted-item tombstones, household membership, email-digest preference, and timezone so sync and reminders work. Inventory data can include product names, brands, barcodes, notes, quantities, expiry dates, placements, and references to images.
@@ -33,7 +33,7 @@ export default function PrivacyScreen() {
       </Section>
 
       <Section title="Service providers">
-        Foodie uses Cloudflare to host the sync API and store account data, and Brevo to send magic-link and digest email. Product lookup uses Open Food Facts, Open Products Facts, Open Beauty Facts, and UPCitemdb; those services receive the barcode being looked up and normal network metadata such as your IP address. Foodie does not sell personal data, use advertising trackers, or collect analytics.
+        Foodie uses Cloudflare to host the sync API and store account data, and Brevo to send magic-link and digest email. Product lookup uses Open Food Facts, Open Products Facts, Open Beauty Facts, and UPCitemdb; those services receive the barcode being looked up and normal network metadata such as your IP address. Store builds use PostHog in the EU for product analytics, session replay, and error tracking. This can include pseudonymous device identifiers, app and device version information, screen interaction events, visible screen content, and crash diagnostics. Session replay masks text inputs and images and does not capture touch coordinates, network telemetry, or logs. Foodie does not sell personal data or use advertising trackers.
       </Section>
 
       <Section title="Households">

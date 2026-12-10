@@ -90,7 +90,9 @@
           "resizeMode": "contain",
           "backgroundColor": "#0F1A14"
         }
-      ]
+      ],
+      "expo-localization",
+      "posthog-react-native/expo"
     ],
     "experiments": {
       "typedRoutes": true
