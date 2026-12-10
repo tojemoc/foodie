@@ -74,7 +74,7 @@ export const authMe = () =>
   request<{ id: string; username: string; email: string }>('/auth/me', 'GET');
 
 export const deleteAccount = () =>
-  request<{ ok: boolean }>('/auth/account', 'DELETE');
+  request<{ ok: boolean; deletionPending?: boolean }>('/auth/account', 'DELETE');
 
 export interface UserPrefs {
   emailDigest: boolean;

@@ -206,7 +206,12 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     const current = session;
     if (!current) return { ok: false, error: 'Not signed in' };
 
-    const res = await apiDeleteAccount();
+    let res = await apiDeleteAccount();
+    for (let attempt = 0; res.deletionPending && attempt < 20; attempt++) {
+      // Scan cursors are KV keys; spacing retries avoids the same-key write limit.
+      await new Promise((resolve) => setTimeout(resolve, 1100));
+      res = await apiDeleteAccount();
+    }
     if (res.error) return { ok: false, error: res.error };
 
     const warnings: string[] = [];

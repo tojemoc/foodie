@@ -2,6 +2,7 @@ import type { Env, Household } from './types.js';
 import { jsonResponse } from './lib/http.js';
 import { verifyToken } from './auth/jwt.js';
 import {
+  AccountDeletedError,
   copyInventory,
   deleteHousehold,
   deleteHouseholdMember,
@@ -130,42 +131,57 @@ export async function joinHousehold(request: Request, env: Env): Promise<Respons
 export async function leaveHousehold(request: Request, env: Env): Promise<Response> {
   const { user, error } = await authedUser(request, env);
   if (!user) return jsonResponse({ error }, 401, env);
-  if (!user.household) return jsonResponse({ ok: true }, 200, env);
 
-  const code = user.household;
+  const cleanupKey = `leavecleanup:${user.id}`;
+  const persisted = await env.FOODIE_KV.get<{ code?: string }>(cleanupKey, 'json');
+  if (!user.household && !persisted?.code) return jsonResponse({ ok: true }, 200, env);
+
+  const code = user.household ?? persisted?.code;
+  if (!code) return jsonResponse({ ok: true }, 200, env);
   const h = await getHousehold(env, code);
-  if (h) {
-    // Snapshot the shared inventory into the personal namespace FIRST — before
-    // membership removal and before deleteHousehold can erase the shared copy.
-    // Drain queued hh-bound writes so the snapshot includes them.
-    await drainInventoryWrites(`hh:${code}`);
-    await copyInventory(env, `hh:${code}`, user.id, user.id);
-  }
-  // Cutoff: member-key delete + user.household clear together. From here the
-  // leaver's saves resolve to the personal namespace, so nothing accepted
-  // after this point can land only in the shared inventory. putUser sits last
-  // in the membership change so a failed attempt stays retryable — every step
-  // above is idempotent. A failure below leaves stragglers in the shared
-  // namespace (visible to remaining members) or an orphan record — never a
-  // write acknowledged but lost.
-  await deleteHouseholdMember(env, code, user.id);
-  user.household = undefined;
-  await putUser(env, user);
-  if (h) {
-    // Saves bound to hh before the cutoff may still be queued — drain and
-    // snapshot once more so none are stranded or orphaned, then clean up if
-    // this was the last member.
-    await drainInventoryWrites(`hh:${code}`);
-    let copyError: unknown;
-    try {
+
+  if (user.household) {
+    if (h) {
+      // Snapshot the shared inventory into the personal namespace FIRST — before
+      // membership removal and before deleteHousehold can erase the shared copy.
+      // Drain queued hh-bound writes so the snapshot includes them.
+      await drainInventoryWrites(`hh:${code}`);
       await copyInventory(env, `hh:${code}`, user.id, user.id);
-    } catch (err) {
-      copyError = err;
     }
+    // Persist the retry target before the membership cutoff. If the final copy
+    // fails, a later leave retry can find the retained household even though
+    // user.household has already been cleared.
+    await env.FOODIE_KV.put(cleanupKey, JSON.stringify({ code }));
+    await deleteHouseholdMember(env, code, user.id);
+    user.household = undefined;
+    await putUser(env, user);
+  }
+
+  if (!h) {
+    await env.FOODIE_KV.delete(cleanupKey);
+    return jsonResponse({ ok: true }, 200, env);
+  }
+
+  // Saves bound to hh before the cutoff may still be queued — drain and snapshot
+  // once more so writes after the first snapshot are unioned into personal inventory.
+  await drainInventoryWrites(`hh:${code}`);
+  let copyError: unknown;
+  try {
+    await copyInventory(env, `hh:${code}`, user.id, user.id);
+  } catch (err) {
+    copyError = err;
+  }
+
+  // Only a confirmed deletion fence may skip the personal snapshot and still
+  // remove an empty household. Ordinary copy failures keep the household and
+  // cleanup key as retry state rather than destroying shared inventory.
+  const deletionCopyBlocked = copyError instanceof AccountDeletedError;
+  if (!copyError || deletionCopyBlocked) {
     if ((await listHouseholdMemberIds(env, code)).length === 0) {
       await deleteHousehold(env, code);
     }
-    if (copyError) throw copyError;
+    await env.FOODIE_KV.delete(cleanupKey);
   }
+  if (copyError) throw copyError;
   return jsonResponse({ ok: true }, 200, env);
 }

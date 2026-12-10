@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { issueToken, verifyToken } from '../src/auth/jwt.ts';
 import { deleteAccount as deleteAccountEndpoint } from '../src/auth/delete-account.ts';
+import { leaveHousehold } from '../src/household.ts';
 import { copyInventory, deleteAccountData, putItems, putUser, putUserPrefs } from '../src/lib/kv.ts';
 import type { User } from '../src/types.ts';
 
@@ -154,6 +155,7 @@ describe('deleteAccountData', () => {
 
     await assert.rejects(() => deleteAccountData(envWith(kv), user), /needs another retry/);
     assert.equal(kv.data.has('deletescan:cred:u1'), true);
+    assert.equal(kv.data.has('userwritefence:u1'), true);
 
     await deleteAccountData(envWith(kv), user);
     assert.equal(kv.data.has('deletescan:cred:u1'), false);
@@ -208,6 +210,50 @@ describe('deleteAccountData', () => {
     }]);
 
     assert.equal(JSON.parse(kv.data.get('items:u1') ?? '[]').length, 1);
+  });
+
+
+
+  it('retains household inventory and retry state when the final leave copy fails', async () => {
+    class FailingKV extends MemoryKV {
+      personalItemWrites = 0;
+      fail = true;
+
+      override async put(key: string, value: string) {
+        if (key === 'items:u1') {
+          this.personalItemWrites++;
+          if (this.fail && this.personalItemWrites === 2) {
+            throw new Error('temporary KV failure');
+          }
+        }
+        return super.put(key, value);
+      }
+    }
+    const kv = new FailingKV();
+    const householdUser = { ...user, household: 'ABC123' };
+    seed(kv, 'user:u1', householdUser);
+    seed(kv, 'household:ABC123', { code: 'ABC123', createdBy: 'u1' });
+    seed(kv, 'hhmember:ABC123:u1', '1');
+    seed(kv, 'items:hh:ABC123', []);
+    const env = envWith(kv);
+    const token = await issueToken('u1', env);
+    const leave = () => leaveHousehold(new Request('https://worker.test/household/leave', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+    }), env);
+
+    await assert.rejects(() => leave(), /temporary KV failure/);
+    assert.equal(kv.data.has('household:ABC123'), true);
+    assert.equal(kv.data.has('items:hh:ABC123'), true);
+    assert.equal(kv.data.has('leavecleanup:u1'), true);
+    assert.equal(kv.data.has('hhmember:ABC123:u1'), false);
+
+    kv.fail = false;
+    const res = await leave();
+    assert.equal(res.status, 200);
+    assert.equal(kv.data.has('household:ABC123'), false);
+    assert.equal(kv.data.has('items:hh:ABC123'), false);
+    assert.equal(kv.data.has('leavecleanup:u1'), false);
   });
 
   it('uses user.household when the membership key is missing', async () => {
@@ -305,6 +351,23 @@ describe('delete account endpoint retries', () => {
     const res = await deleteAccountEndpoint(authedDelete(token), env);
     assert.equal(res.status, 200);
     assert.deepEqual(await res.json(), { ok: true, alreadyDeleted: true });
+  });
+
+
+
+  it('returns an explicit pending response for bounded-scan continuation', async () => {
+    const kv = new MemoryKV();
+    seed(kv, 'user:u1', user);
+    seed(kv, 'email:jakub@example.com', 'u1');
+    for (let i = 0; i < 101; i++) {
+      seed(kv, `cred:${String(i).padStart(3, '0')}`, { userId: 'other' });
+    }
+    const env = envWith(kv);
+    const token = await issueToken('u1', env);
+
+    const res = await deleteAccountEndpoint(authedDelete(token), env);
+    assert.equal(res.status, 409);
+    assert.equal((await res.json()).deletionPending, true);
   });
 
   it('keeps arbitrary authentication failures as errors', async () => {

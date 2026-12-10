@@ -555,7 +555,7 @@ async function listKeyNames(env: Env, prefix: string): Promise<string[]> {
 
 
 
-class AccountDeletionIncomplete extends Error {
+export class AccountDeletionIncomplete extends Error {
   constructor() {
     super('Account deletion needs another retry');
     this.name = 'AccountDeletionIncomplete';
@@ -586,12 +586,17 @@ async function deleteKeys(env: Env, keys: Iterable<string>): Promise<void> {
 
 export async function deleteAccountData(env: Env, user: User): Promise<void> {
   const fenceKey = accountWriteFenceKey(user.id);
-  await env.FOODIE_KV.put(fenceKey, '1', { expirationTtl: 24 * 60 * 60 });
+  if (!(await env.FOODIE_KV.get(fenceKey))) {
+    await env.FOODIE_KV.put(fenceKey, '1', { expirationTtl: 24 * 60 * 60 });
+  }
   try {
     await deleteAccountDataInner(env, user);
   } catch (err) {
-    // A failed deletion leaves the account active, so normal saves must resume.
-    await env.FOODIE_KV.delete(fenceKey).catch(() => {});
+    // Keep the fence across bounded-scan continuation; other failures leave the
+    // account active, so normal saves must resume.
+    if (!(err instanceof AccountDeletionIncomplete)) {
+      await env.FOODIE_KV.delete(fenceKey).catch(() => {});
+    }
     throw err;
   }
 }
@@ -662,6 +667,7 @@ async function deleteAccountDataInner(env: Env, user: User): Promise<void> {
     `tombstones:${userId}`,
     `prefs:${userId}`,
     `digeststamp:${userId}`,
+    `leavecleanup:${userId}`,
   ]);
   await deleteKeys(env, await listKeyNames(env, `pushsub:${userId}:`));
 

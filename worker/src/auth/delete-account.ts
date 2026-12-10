@@ -1,7 +1,7 @@
 import type { Env } from '../types.js';
 import { jsonResponse } from '../lib/http.js';
 import { verifyToken } from './jwt.js';
-import { deleteAccountData, getUser } from '../lib/kv.js';
+import { AccountDeletionIncomplete, deleteAccountData, getUser } from '../lib/kv.js';
 
 export async function deleteAccount(request: Request, env: Env): Promise<Response> {
   const { userId, error } = await verifyToken(request, env);
@@ -13,6 +13,16 @@ export async function deleteAccount(request: Request, env: Env): Promise<Respons
   const user = await getUser(env, userId);
   if (!user) return jsonResponse({ error: 'User not found' }, 404, env);
 
-  await deleteAccountData(env, user);
+  try {
+    await deleteAccountData(env, user);
+  } catch (err) {
+    if (err instanceof AccountDeletionIncomplete) {
+      return jsonResponse({
+        error: 'Account deletion is still in progress',
+        deletionPending: true,
+      }, 409, env);
+    }
+    throw err;
+  }
   return jsonResponse({ ok: true }, 200, env);
 }
