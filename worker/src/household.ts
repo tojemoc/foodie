@@ -84,14 +84,14 @@ export async function createHousehold(request: Request, env: Env): Promise<Respo
   await putHousehold(env, h);
   // Bring the creator's server-side inventory into the shared namespace before
   // switching the owner — idempotent merge, safe to retry on a later join.
-  await copyInventory(env, user.id, `hh:${h.code}`);
+  await copyInventory(env, user.id, `hh:${h.code}`, user.id);
   await putHouseholdMember(env, h.code, user.id);
   user.household = h.code;
   await putUser(env, user);
   // Writes enqueued under the personal namespace before the switch may land
   // after the first copy — drain them, then copy again so none are stranded.
   await drainInventoryWrites(user.id);
-  await copyInventory(env, user.id, `hh:${h.code}`);
+  await copyInventory(env, user.id, `hh:${h.code}`, user.id);
   return jsonResponse({ household: { code: h.code, createdBy: h.createdBy, members: [
     { id: user.id, username: user.username, email: user.email },
   ] } }, 200, env);
@@ -114,7 +114,7 @@ export async function joinHousehold(request: Request, env: Env): Promise<Respons
   // Merge the member's server-side inventory into the shared namespace before
   // the owner switch — the copy is idempotent and does not depend on the
   // device's local cache being populated.
-  await copyInventory(env, user.id, `hh:${code}`);
+  await copyInventory(env, user.id, `hh:${code}`, user.id);
   await putHouseholdMember(env, code, user.id);
   if (user.household !== code) {
     user.household = code;
@@ -122,7 +122,7 @@ export async function joinHousehold(request: Request, env: Env): Promise<Respons
     // Drain writes bound to the personal namespace, then re-copy so nothing
     // acknowledged pre-switch is left behind in the personal inventory.
     await drainInventoryWrites(user.id);
-    await copyInventory(env, user.id, `hh:${code}`);
+    await copyInventory(env, user.id, `hh:${code}`, user.id);
   }
   return jsonResponse({ household: { code: h.code, createdBy: h.createdBy } }, 200, env);
 }
@@ -139,7 +139,7 @@ export async function leaveHousehold(request: Request, env: Env): Promise<Respon
     // membership removal and before deleteHousehold can erase the shared copy.
     // Drain queued hh-bound writes so the snapshot includes them.
     await drainInventoryWrites(`hh:${code}`);
-    await copyInventory(env, `hh:${code}`, user.id);
+    await copyInventory(env, `hh:${code}`, user.id, user.id);
   }
   // Cutoff: member-key delete + user.household clear together. From here the
   // leaver's saves resolve to the personal namespace, so nothing accepted
@@ -156,7 +156,7 @@ export async function leaveHousehold(request: Request, env: Env): Promise<Respon
     // snapshot once more so none are stranded or orphaned, then clean up if
     // this was the last member.
     await drainInventoryWrites(`hh:${code}`);
-    await copyInventory(env, `hh:${code}`, user.id);
+    await copyInventory(env, `hh:${code}`, user.id, user.id);
     if ((await listHouseholdMemberIds(env, code)).length === 0) {
       await deleteHousehold(env, code);
     }

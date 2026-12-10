@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { issueToken, verifyToken } from '../src/auth/jwt.ts';
 import { deleteAccount as deleteAccountEndpoint } from '../src/auth/delete-account.ts';
-import { deleteAccountData, putUser } from '../src/lib/kv.ts';
+import { copyInventory, deleteAccountData, putItems, putUser, putUserPrefs } from '../src/lib/kv.ts';
 import type { User } from '../src/types.ts';
 
 class MemoryKV {
@@ -102,6 +102,7 @@ describe('deleteAccountData', () => {
     assert.equal(kv.data.has('cred:other'), true);
     assert.equal(kv.data.has('challenge:other'), true);
     assert.equal(kv.data.has('magiclink:other'), true);
+    assert.equal(kv.data.has('userwritefence:u1'), true);
   });
 
 
@@ -133,6 +134,57 @@ describe('deleteAccountData', () => {
   });
 
 
+
+
+
+  it('fences inventory and preference writes for the deleted account', async () => {
+    const kv = new MemoryKV();
+    seed(kv, 'user:u1', user);
+    seed(kv, 'userwritefence:u1', '1');
+    const env = envWith(kv);
+
+    await assert.rejects(
+      () => putItems(env, 'u1', [{ id: 'milk' } as never]),
+      /Account was deleted/,
+    );
+    await assert.rejects(
+      () => putUserPrefs(env, 'u1', {
+        emailDigest: true,
+        timezone: 'Europe/Bratislava',
+        updatedAt: new Date().toISOString(),
+      }),
+      /Account was deleted/,
+    );
+
+    await assert.rejects(
+      () => copyInventory(env, 'hh:ABC123', 'u1', 'u1'),
+      /Account was deleted/,
+    );
+
+    assert.equal(kv.data.has('items:u1'), false);
+    assert.equal(kv.data.has('prefs:u1'), false);
+  });
+
+  it('keeps normal inventory saves available for active accounts', async () => {
+    const kv = new MemoryKV();
+    seed(kv, 'user:u1', user);
+    const env = envWith(kv);
+
+    await putItems(env, 'u1', [{
+      id: 'milk',
+      name: 'Milk',
+      number: '',
+      format: 'NONE',
+      category: 'dairy',
+      notes: '',
+      color: '',
+      emoji: '',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    }]);
+
+    assert.equal(JSON.parse(kv.data.get('items:u1') ?? '[]').length, 1);
+  });
 
   it('uses user.household when the membership key is missing', async () => {
     const kv = new MemoryKV();

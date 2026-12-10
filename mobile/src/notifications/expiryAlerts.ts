@@ -9,6 +9,15 @@ const DAILY_DIGEST_ID = 'foodie-daily-expiry-digest';
 const DIGEST_ROLLING_DAYS = 7;
 const DAILY_DIGEST_ENABLED_KEY = 'foodie_daily_digest_enabled_v1';
 
+let digestOpQueue: Promise<void> = Promise.resolve();
+let digestGeneration = 0;
+
+function enqueueDigestOp<T>(op: () => Promise<T>): Promise<T> {
+  const run = digestOpQueue.then(op);
+  digestOpQueue = run.then(() => {}, () => {});
+  return run;
+}
+
 Notifications.setNotificationHandler({
   handleNotification: async () => ({
     shouldShowBanner: true,
@@ -86,43 +95,59 @@ async function scheduleNextDigest(): Promise<void> {
 
 /** Schedule / refresh the next 08:00 local digest with freshly calculated content. */
 export async function registerDailyExpiryDigest(): Promise<{ ok: boolean; error?: string }> {
-  const granted = await ensureNotificationPermissions();
-  if (!granted) {
-    return { ok: false, error: 'Notification permission denied' };
-  }
-
-  try {
-    // Schedule first so a failure does not leave reminders marked enabled.
-    await scheduleNextDigest();
-    await AsyncStorage.setItem(DAILY_DIGEST_ENABLED_KEY, '1');
-    return { ok: true };
-  } catch (err) {
-    // Drop only the digests from this attempt; leave unrelated pending notifications.
-    try {
-      await cancelRollingDigests();
-    } catch {
-      // best-effort cleanup
+  const gen = digestGeneration;
+  return enqueueDigestOp(async () => {
+    const granted = await ensureNotificationPermissions();
+    if (gen !== digestGeneration) return { ok: false, error: 'Notification setup cancelled' };
+    if (!granted) {
+      return { ok: false, error: 'Notification permission denied' };
     }
-    return {
-      ok: false,
-      error: err instanceof Error ? err.message : 'Could not schedule daily reminder',
-    };
-  }
+
+    try {
+      // Schedule first so a failure does not leave reminders marked enabled.
+      await scheduleNextDigest();
+      if (gen !== digestGeneration) {
+        await cancelRollingDigests();
+        return { ok: false, error: 'Notification setup cancelled' };
+      }
+      await AsyncStorage.setItem(DAILY_DIGEST_ENABLED_KEY, '1');
+      return { ok: true };
+    } catch (err) {
+      // Drop only the digests from this attempt; leave unrelated pending notifications.
+      try {
+        await cancelRollingDigests();
+      } catch {
+        // best-effort cleanup
+      }
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Could not schedule daily reminder',
+      };
+    }
+  });
 }
 
 /** Recompute body and reschedule the next 08:00 alert when inventory or the day changes. */
 export async function refreshDailyExpiryDigest(): Promise<void> {
-  const enabled = await AsyncStorage.getItem(DAILY_DIGEST_ENABLED_KEY);
-  if (enabled !== '1') return;
-  const granted = await ensureNotificationPermissions();
-  if (!granted) return;
-  await scheduleNextDigest();
+  const gen = digestGeneration;
+  await enqueueDigestOp(async () => {
+    const enabled = await AsyncStorage.getItem(DAILY_DIGEST_ENABLED_KEY);
+    if (gen !== digestGeneration || enabled !== '1') return;
+    const granted = await ensureNotificationPermissions();
+    if (gen !== digestGeneration || !granted) return;
+    await scheduleNextDigest();
+  });
 }
 
 export async function unregisterDailyExpiryDigest(): Promise<void> {
   if (Platform.OS === 'web') return;
-  await cancelRollingDigests();
-  await AsyncStorage.removeItem(DAILY_DIGEST_ENABLED_KEY);
+  // Invalidate permission waits immediately, then queue behind any schedule already
+  // in flight so its reminders are cancelled too.
+  digestGeneration += 1;
+  await enqueueDigestOp(async () => {
+    await cancelRollingDigests();
+    await AsyncStorage.removeItem(DAILY_DIGEST_ENABLED_KEY);
+  });
 }
 
 export async function isDailyExpiryDigestScheduled(): Promise<boolean> {

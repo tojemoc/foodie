@@ -58,6 +58,7 @@ export async function getUserPrefs(env: Env, userId: string): Promise<UserPrefs>
 }
 
 export async function putUserPrefs(env: Env, userId: string, prefs: UserPrefs): Promise<void> {
+  if (await isAccountWriteFenced(env, userId)) throw new AccountDeletedError();
   await env.FOODIE_KV.put(`prefs:${userId}`, JSON.stringify(prefs));
 }
 
@@ -206,6 +207,7 @@ export async function copyInventory(
   env: Env,
   fromOwner: string,
   toOwner: string,
+  actorUserId?: string,
 ): Promise<void> {
   if (fromOwner === toOwner) return;
   // `items:` preferred, legacy `cards:` fallback — same rule as getItems.
@@ -233,6 +235,7 @@ export async function copyInventory(
     items,
     tombstones,
     mergeTombstonesOnFlush: true,
+    actorUserId,
   });
 }
 
@@ -305,6 +308,7 @@ export function mergeItemsByVersion(a: Item[], b: Item[]): Item[] {
  */
 type PendingWrite = {
   env: Env;
+  actorUserIds: string[];
   items?: Item[];
   tombstones?: Tombstone[];
   /**
@@ -325,12 +329,16 @@ function enqueueWrite(
     items?: Item[];
     tombstones?: Tombstone[];
     mergeTombstonesOnFlush?: boolean;
+    actorUserId?: string;
   },
 ): Promise<void> {
   return new Promise((resolve, reject) => {
     const existing = pendingWrites.get(userId);
     if (existing) {
       existing.env = patch.env;
+      if (patch.actorUserId && !existing.actorUserIds.includes(patch.actorUserId)) {
+        existing.actorUserIds.push(patch.actorUserId);
+      }
       if (patch.items !== undefined) existing.items = patch.items;
       if (patch.tombstones !== undefined) {
         existing.tombstones = patch.tombstones;
@@ -341,6 +349,7 @@ function enqueueWrite(
     } else {
       pendingWrites.set(userId, {
         env: patch.env,
+        actorUserIds: patch.actorUserId ? [patch.actorUserId] : [],
         items: patch.items,
         tombstones: patch.tombstones,
         mergeTombstonesOnFlush: patch.mergeTombstonesOnFlush,
@@ -364,6 +373,7 @@ export async function putItems(
     tombstones,
     // Item batches re-merge against KV on flush so coalesced POSTs cannot drop deletes.
     mergeTombstonesOnFlush: tombstones !== undefined ? true : undefined,
+    actorUserId: userId,
   });
 }
 
@@ -388,6 +398,11 @@ async function flushInventoryWrites(userId: string): Promise<void> {
       const batch = pendingWrites.get(userId)!;
       pendingWrites.delete(userId);
       try {
+        for (const actorUserId of batch.actorUserIds) {
+          if (await isAccountWriteFenced(batch.env, actorUserId)) {
+            throw new AccountDeletedError();
+          }
+        }
         // Merge tombstones first — the merged set gates which merged items persist.
         let mergedTombstones: Tombstone[] | undefined;
         if (batch.tombstones !== undefined) {
@@ -520,6 +535,7 @@ export async function putTombstones(
     env,
     tombstones,
     mergeTombstonesOnFlush: false,
+    actorUserId: userId,
   });
 }
 
@@ -541,6 +557,18 @@ async function deleteKeys(env: Env, keys: Iterable<string>): Promise<void> {
   for (const key of keys) await env.FOODIE_KV.delete(key);
 }
 
+export async function deleteAccountData(env: Env, user: User): Promise<void> {
+  const fenceKey = accountWriteFenceKey(user.id);
+  await env.FOODIE_KV.put(fenceKey, '1', { expirationTtl: 24 * 60 * 60 });
+  try {
+    await deleteAccountDataInner(env, user);
+  } catch (err) {
+    // A failed deletion leaves the account active, so normal saves must resume.
+    await env.FOODIE_KV.delete(fenceKey).catch(() => {});
+    throw err;
+  }
+}
+
 async function putDeletedMarker(env: Env, key: string): Promise<void> {
   const value = JSON.stringify({ state: 'deleted' });
   const options = { expirationTtl: 24 * 60 * 60 };
@@ -555,12 +583,24 @@ async function putDeletedMarker(env: Env, key: string): Promise<void> {
   }
 }
 
+function accountWriteFenceKey(userId: string): string {
+  return `userwritefence:${userId}`;
+}
+
+async function isAccountWriteFenced(env: Env, userId: string): Promise<boolean> {
+  const [fence, deleted] = await Promise.all([
+    env.FOODIE_KV.get(accountWriteFenceKey(userId)),
+    env.FOODIE_KV.get<{ state?: string }>(`userdeletion:${userId}`, 'json'),
+  ]);
+  return fence !== null || deleted?.state === 'deleted';
+}
+
 /**
  * Best-effort erase of every server-side record owned by an account. Shared
  * household inventory is kept while other members remain; a household left
  * empty by the deletion is erased with its inventory.
  */
-export async function deleteAccountData(env: Env, user: User): Promise<void> {
+async function deleteAccountDataInner(env: Env, user: User): Promise<void> {
   const userId = user.id;
   const email = user.email.trim().toLowerCase();
   const cleanupKey = `deletehouseholds:${userId}`;
