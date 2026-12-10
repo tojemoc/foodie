@@ -156,10 +156,16 @@ export async function leaveHousehold(request: Request, env: Env): Promise<Respon
     // snapshot once more so none are stranded or orphaned, then clean up if
     // this was the last member.
     await drainInventoryWrites(`hh:${code}`);
-    await copyInventory(env, `hh:${code}`, user.id, user.id);
+    let copyError: unknown;
+    try {
+      await copyInventory(env, `hh:${code}`, user.id, user.id);
+    } catch (err) {
+      copyError = err;
+    }
     if ((await listHouseholdMemberIds(env, code)).length === 0) {
       await deleteHousehold(env, code);
     }
+    if (copyError) throw copyError;
   }
   return jsonResponse({ ok: true }, 200, env);
 }

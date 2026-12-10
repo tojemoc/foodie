@@ -22,13 +22,17 @@ class MemoryKV {
     this.data.delete(key);
   }
 
-  async list({ prefix }: { prefix: string }) {
+  async list({ prefix, cursor, limit }: { prefix: string; cursor?: string; limit?: number }) {
+    const names = [...this.data.keys()]
+      .filter((name) => name.startsWith(prefix))
+      .sort();
+    const start = cursor ? Number(cursor) : 0;
+    const page = names.slice(start, limit ? start + limit : undefined);
+    const end = start + page.length;
     return {
-      keys: [...this.data.keys()]
-        .filter((name) => name.startsWith(prefix))
-        .sort()
-        .map((name) => ({ name })),
-      list_complete: true,
+      keys: page.map((name) => ({ name })),
+      list_complete: end >= names.length,
+      cursor: String(end),
     };
   }
 }
@@ -136,6 +140,26 @@ describe('deleteAccountData', () => {
 
 
 
+
+
+
+  it('resumes bounded credential scans across deletion retries', async () => {
+    const kv = new MemoryKV();
+    seed(kv, 'user:u1', user);
+    seed(kv, 'email:jakub@example.com', 'u1');
+    for (let i = 0; i < 100; i++) {
+      seed(kv, `cred:${String(i).padStart(3, '0')}`, { userId: 'other' });
+    }
+    seed(kv, 'cred:own', { userId: 'u1' });
+
+    await assert.rejects(() => deleteAccountData(envWith(kv), user), /needs another retry/);
+    assert.equal(kv.data.has('deletescan:cred:u1'), true);
+
+    await deleteAccountData(envWith(kv), user);
+    assert.equal(kv.data.has('deletescan:cred:u1'), false);
+    assert.equal(kv.data.has('cred:own'), false);
+    assert.equal(kv.data.has('user:u1'), false);
+  });
 
   it('fences inventory and preference writes for the deleted account', async () => {
     const kv = new MemoryKV();

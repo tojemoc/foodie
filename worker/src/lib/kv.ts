@@ -553,6 +553,33 @@ async function listKeyNames(env: Env, prefix: string): Promise<string[]> {
   return names;
 }
 
+
+
+class AccountDeletionIncomplete extends Error {
+  constructor() {
+    super('Account deletion needs another retry');
+    this.name = 'AccountDeletionIncomplete';
+  }
+}
+
+async function scanDeleteUserRecords(
+  env: Env,
+  prefix: string,
+  stateKey: string,
+  matches: (value: unknown) => boolean,
+): Promise<void> {
+  const state = (await env.FOODIE_KV.get<{ cursor?: string }>(stateKey, 'json')) ?? {};
+  const listed = await env.FOODIE_KV.list({ prefix, cursor: state.cursor, limit: 100 });
+  for (const { name } of listed.keys) {
+    if (matches(await env.FOODIE_KV.get(name, 'json'))) await env.FOODIE_KV.delete(name);
+  }
+  if (!listed.list_complete) {
+    await env.FOODIE_KV.put(stateKey, JSON.stringify({ cursor: listed.cursor }));
+    throw new AccountDeletionIncomplete();
+  }
+  await env.FOODIE_KV.delete(stateKey);
+}
+
 async function deleteKeys(env: Env, keys: Iterable<string>): Promise<void> {
   for (const key of keys) await env.FOODIE_KV.delete(key);
 }
@@ -640,25 +667,20 @@ async function deleteAccountDataInner(env: Env, user: User): Promise<void> {
 
   // Passkey credentials are keyed by credential id, so user-owned rows can only
   // be found by inspecting values. Passkeys are legacy/unused; scan cost stays low.
-  for (const key of await listKeyNames(env, 'cred:')) {
-    const cred = await env.FOODIE_KV.get<Credential>(key, 'json');
-    if (cred?.userId === userId) await env.FOODIE_KV.delete(key);
-  }
+  await scanDeleteUserRecords(env, 'cred:', `deletescan:cred:${userId}`, (value) =>
+    (value as Credential | null)?.userId === userId,
+  );
 
   // Auth challenges and magic links expire in minutes, but deletion should not
   // wait for their TTLs because both carry the account email/user id.
-  for (const key of await listKeyNames(env, 'challenge:')) {
-    const challenge = await env.FOODIE_KV.get<ChallengeData>(key, 'json');
-    if (challenge?.userId === userId || challenge?.email === email) {
-      await env.FOODIE_KV.delete(key);
-    }
-  }
-  for (const key of await listKeyNames(env, 'magiclink:')) {
-    const magic = await env.FOODIE_KV.get<MagicLinkData>(key, 'json');
-    if (magic?.userId === userId || magic?.email === email) {
-      await env.FOODIE_KV.delete(key);
-    }
-  }
+  await scanDeleteUserRecords(env, 'challenge:', `deletescan:challenge:${userId}`, (value) => {
+    const challenge = value as ChallengeData | null;
+    return challenge?.userId === userId || challenge?.email === email;
+  });
+  await scanDeleteUserRecords(env, 'magiclink:', `deletescan:magiclink:${userId}`, (value) => {
+    const magic = value as MagicLinkData | null;
+    return magic?.userId === userId || magic?.email === email;
+  });
   await deleteKeys(env, await listKeyNames(env, `magiccode:${email}:`));
 
   const encodedEmail = encodeURIComponent(email);
