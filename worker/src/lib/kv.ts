@@ -641,10 +641,12 @@ async function deleteAccountDataInner(env: Env, user: User): Promise<void> {
   // so find them by suffix instead of trusting only the user record. Persist the
   // targets first: after membership keys are erased they cannot be rediscovered.
   const persistedCodes = (await env.FOODIE_KV.get<string[]>(cleanupKey, 'json')) ?? [];
+  const leaveCleanup = await env.FOODIE_KV.get<{ code?: string }>(`leavecleanup:${userId}`, 'json');
   const membershipKeys = (await listKeyNames(env, 'hhmember:'))
     .filter((key) => key.endsWith(`:${userId}`));
   const householdCodes = [...new Set([
     ...persistedCodes,
+    ...(leaveCleanup?.code ? [leaveCleanup.code] : []),
     ...(user.household ? [user.household] : []),
     ...membershipKeys.map((key) => key.slice('hhmember:'.length, -(userId.length + 1))),
   ])];

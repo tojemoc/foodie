@@ -214,6 +214,23 @@ describe('deleteAccountData', () => {
 
 
 
+
+
+  it('uses leavecleanup as a household target before erasing it', async () => {
+    const kv = new MemoryKV();
+    seed(kv, 'user:u1', user);
+    seed(kv, 'email:jakub@example.com', 'u1');
+    seed(kv, 'leavecleanup:u1', { code: 'ABC123' });
+    seed(kv, 'household:ABC123', { code: 'ABC123' });
+    seed(kv, 'items:hh:ABC123', [{ id: 'milk' }]);
+
+    await deleteAccountData(envWith(kv), user);
+
+    assert.equal(kv.data.has('household:ABC123'), false);
+    assert.equal(kv.data.has('items:hh:ABC123'), false);
+    assert.equal(kv.data.has('leavecleanup:u1'), false);
+  });
+
   it('retains household inventory and retry state when the final leave copy fails', async () => {
     class FailingKV extends MemoryKV {
       personalItemWrites = 0;
