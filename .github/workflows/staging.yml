@@ -11,7 +11,7 @@ on:
 
 jobs:
   deploy-worker-staging:
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: self-hosted
     name: Deploy Worker (staging)
     steps:
       - uses: useblacksmith/checkout@v1
@@ -40,7 +40,7 @@ jobs:
           command:          deploy --env staging
 
   deploy-frontend-staging:
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: self-hosted
     name: Deploy Frontend (staging)
     needs: deploy-worker-staging
     steps:

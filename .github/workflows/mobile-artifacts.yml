@@ -54,7 +54,7 @@ env:
 
 jobs:
   validate-mobile:
-    runs-on: blacksmith-4vcpu-ubuntu-2604
+    runs-on: self-hosted
     defaults:
       run:
         working-directory: mobile
@@ -98,7 +98,7 @@ jobs:
     # Expo SDK 57 / expo-modules-jsi requires Swift tools 6.2+ (Xcode 26.4+).
     # macos-15 defaults to Xcode 16.4 (Swift 6.1) and fails with:
     #   package 'apple' is using Swift tools version 6.2.0 but the installed version is 6.1.0
-    runs-on: blacksmith-6vcpu-macos-26
+    runs-on: macos-latest
     timeout-minutes: 90
     defaults:
       run:
@@ -278,7 +278,7 @@ jobs:
   build-android:
     if: ${{ inputs.build_android }}
     needs: validate-mobile
-    runs-on: blacksmith-4vcpu-ubuntu-2604
+    runs-on: self-hosted
     timeout-minutes: 45
     defaults:
       run:
@@ -396,7 +396,7 @@ jobs:
     needs:
       - build-ios
       - build-android
-    runs-on: blacksmith-4vcpu-ubuntu-2604
+    runs-on: self-hosted
     # Serialize AltStore feed generation → Pages deploy with the manual
     # publish-sidestore-pages workflow. Workflow-level concurrency above still
     # gates the rest of Mobile artifacts (build/validate) per ref.

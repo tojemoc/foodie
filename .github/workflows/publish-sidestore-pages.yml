@@ -33,7 +33,7 @@ concurrency:
 jobs:
   publish:
     if: ${{ github.ref == 'refs/heads/main' }}
-    runs-on: blacksmith-4vcpu-ubuntu-2604
+    runs-on: self-hosted
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
