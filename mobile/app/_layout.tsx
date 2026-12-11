@@ -46,6 +46,7 @@ export default function RootLayout() {
             <Stack.Screen name="item/[id]" options={{ title: 'Item', headerBackTitle: 'Foodie' }} />
             <Stack.Screen name="trash" options={{ title: 'Trash', headerBackTitle: 'Foodie' }} />
             <Stack.Screen name="privacy" options={{ title: 'Privacy', headerBackTitle: 'Foodie' }} />
+            <Stack.Screen name="delete-account" options={{ title: 'Delete account', headerBackTitle: 'Foodie' }} />
             <Stack.Screen name="+not-found" />
           </Stack>
         </ThemeProvider>

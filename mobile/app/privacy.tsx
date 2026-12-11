@@ -44,6 +44,13 @@ export default function PrivacyScreen() {
         Account data is kept while your account exists. Tombstone cleanup runs when inventory data is synchronized or written, so deleted-item snapshots are normally removed after about 30 days; inactive accounts can retain them longer until the next sync or write. Deleting your account removes them immediately. You can delete your account in Settings → Delete account. This removes your cloud account, personal inventory, preferences, sign-in credentials, push subscriptions, and local account cache on the device used for deletion. You can also contact foodie@tjm.sk with privacy questions.
       </Section>
 
+      <View style={styles.section}>
+        <Text style={styles.heading}>Account deletion</Text>
+        <ExternalLink href="https://foodie.tjm.sk/delete-account">
+          Read account deletion instructions
+        </ExternalLink>
+      </View>
+
       <Section title="Your choices">
         You can use guest mode without an account, deny camera permission and still enter items manually, turn local expiry notifications off, and opt in or out of the email digest. Denying permission can make scanning and reminders unavailable, but manual tracking remains available.
       </Section>
