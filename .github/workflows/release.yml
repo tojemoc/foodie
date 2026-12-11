@@ -62,7 +62,7 @@ jobs:
         working-directory: mobile
         run: npx expo export --platform web
         env:
-          EXPO_PUBLIC_API_URL: https://foodie-api.tojemoc.workers.dev
+          EXPO_PUBLIC_API_URL: https://foodie-api.tjm.sk
 
       - name: Deploy to Cloudflare Pages (production)
         uses: cloudflare/wrangler-action@v3

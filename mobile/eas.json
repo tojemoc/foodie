@@ -7,7 +7,7 @@
     "production": {
       "env": {
         "EXPO_PUBLIC_APP_STORE": "1",
-        "EXPO_PUBLIC_API_URL": "https://foodie-api.tojemoc.workers.dev"
+        "EXPO_PUBLIC_API_URL": "https://foodie-api.tjm.sk"
       },
       "autoIncrement": true
     }
