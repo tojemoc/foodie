@@ -37,7 +37,7 @@ export default function PrivacyScreen() {
       </Section>
 
       <Section title="Households">
-        Household members can see the shared inventory and the other members' usernames and email addresses. Items already shared with a household may remain visible to remaining members after you leave or delete your account. If yours is the last membership, the household and its shared inventory are deleted.
+        Household members can see the shared inventory and the other members' usernames and email addresses. Items already shared with a household may remain visible to remaining members after you leave or delete your account. If you created that household, its creator field can retain your internal account id until the household is deleted. If yours is the last membership, the household and its shared inventory are deleted.
       </Section>
 
       <Section title="Retention and deletion">
