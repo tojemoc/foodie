@@ -71,7 +71,7 @@ crons = ["0 * * * *"]
 # ── Production environment ─────────────────────────────────────
 # `wrangler deploy --env production` (release.yml). Name is pinned to
 # "foodie-api" so the worker keeps its URL (clients hardcode
-# foodie-api.tojemoc.workers.dev) and its existing secrets.
+# foodie-api.tjm.sk) and its existing secrets.
 [env.production]
 name = "foodie-api"
 

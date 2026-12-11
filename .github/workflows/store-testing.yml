@@ -1,0 +1,48 @@
+name: Build and Submit Store Testing
+
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: Store platform to build and submit
+        required: true
+        default: all
+        type: choice
+        options:
+          - all
+          - android
+          - ios
+
+jobs:
+  build-submit-stores-testing:
+    runs-on: self-hosted
+    permissions:
+      contents: read
+    name: Build and submit ${{ inputs.platform }} (testing)
+    concurrency:
+      group: store-testing
+      cancel-in-progress: false
+    steps:
+      - uses: useblacksmith/checkout@v1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+
+      - name: Install mobile deps
+        working-directory: mobile
+        run: npm ci
+
+      - name: Build and submit store binary
+        working-directory: mobile
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: >-
+          npx --yes eas-cli@28.2.0 build
+          --platform ${{ inputs.platform }}
+          --profile staging
+          --non-interactive
+          --wait
+          --auto-submit

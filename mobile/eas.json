@@ -7,14 +7,34 @@
     "production": {
       "env": {
         "EXPO_PUBLIC_APP_STORE": "1",
-        "EXPO_PUBLIC_API_URL": "https://foodie-api.tojemoc.workers.dev"
+        "EXPO_PUBLIC_API_URL": "https://foodie-api.tjm.sk"
+      },
+      "autoIncrement": true
+    },
+    "staging": {
+      "env": {
+        "EXPO_PUBLIC_APP_STORE": "1",
+        "EXPO_PUBLIC_API_URL": "https://foodie-api-staging.tojemoc.workers.dev"
       },
       "autoIncrement": true
     }
   },
   "submit": {
     "production": {
+      "android": {
+        "track": "internal"
+      },
       "ios": {
+        "ascAppId": "6845265981",
+        "appleTeamId": "M9677S4NA9"
+      }
+    },
+    "staging": {
+      "android": {
+        "track": "internal"
+      },
+      "ios": {
+        "ascAppId": "6845265981",
         "appleTeamId": "M9677S4NA9"
       }
     }

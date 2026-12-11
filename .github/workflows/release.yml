@@ -62,7 +62,7 @@ jobs:
         working-directory: mobile
         run: npx expo export --platform web
         env:
-          EXPO_PUBLIC_API_URL: https://foodie-api.tojemoc.workers.dev
+          EXPO_PUBLIC_API_URL: https://foodie-api.tjm.sk
 
       - name: Deploy to Cloudflare Pages (production)
         uses: cloudflare/wrangler-action@v3
@@ -72,3 +72,41 @@ jobs:
           workingDirectory: worker
           # Deploys to the production Pages project (separate from production)
           command:   pages deploy ../mobile/dist --project-name=foodie-production --branch=main
+
+  build-submit-stores-production:
+    runs-on: self-hosted
+    permissions:
+      contents: read
+    name: Build and submit ${{ matrix.platform }} (production)
+    needs: deploy-frontend-production
+    concurrency:
+      group: store-production-${{ matrix.platform }}
+      cancel-in-progress: false
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [android, ios]
+    steps:
+      - uses: useblacksmith/checkout@v1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+
+      - name: Install mobile deps
+        working-directory: mobile
+        run: npm ci
+
+      - name: Build and submit store binary
+        working-directory: mobile
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: >-
+          npx --yes eas-cli@28.2.0 build
+          --platform ${{ matrix.platform }}
+          --profile production
+          --non-interactive
+          --wait
+          --auto-submit
