@@ -14,35 +14,30 @@ on:
           - ios
 
 jobs:
-  build-submit-stores-testing:
-    runs-on: self-hosted
+  build-submit-android-testing:
+    name: Build and submit Android (testing)
+    if: ${{ inputs.platform != 'ios' }}
     permissions:
       contents: read
-    name: Build and submit ${{ inputs.platform }} (testing)
-    concurrency:
-      group: store-testing
-      cancel-in-progress: false
-    steps:
-      - uses: useblacksmith/checkout@v1
-        with:
-          persist-credentials: false
+    uses: ./.github/workflows/store-build-submit.yml
+    with:
+      platform: android
+      profile: staging
+      runner: self-hosted
+    secrets:
+      EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+      POSTHOG_CLI_API_KEY: ${{ secrets.POSTHOG_CLI_API_KEY }}
 
-      - uses: actions/setup-node@v4
-        with:
-          node-version: lts/*
-
-      - name: Install mobile deps
-        working-directory: mobile
-        run: npm ci
-
-      - name: Build and submit store binary
-        working-directory: mobile
-        env:
-          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
-        run: >-
-          npx --yes eas-cli@28.2.0 build
-          --platform ${{ inputs.platform }}
-          --profile staging
-          --non-interactive
-          --wait
-          --auto-submit
+  build-submit-ios-testing:
+    name: Build and submit iOS (testing)
+    if: ${{ inputs.platform != 'android' }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/store-build-submit.yml
+    with:
+      platform: ios
+      profile: staging
+      runner: macos-latest
+    secrets:
+      EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+      POSTHOG_CLI_API_KEY: ${{ secrets.POSTHOG_CLI_API_KEY }}

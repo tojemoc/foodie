@@ -76,3 +76,31 @@ jobs:
           workingDirectory: worker
           # Deploys to the staging Pages project (separate from production)
           command:   pages deploy ../mobile/dist --project-name=foodie-staging --branch=main
+
+  build-submit-android-staging:
+    name: Build and submit Android (staging)
+    needs: deploy-frontend-staging
+    permissions:
+      contents: read
+    uses: ./.github/workflows/store-build-submit.yml
+    with:
+      platform: android
+      profile: staging
+      runner: self-hosted
+    secrets:
+      EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+      POSTHOG_CLI_API_KEY: ${{ secrets.POSTHOG_CLI_API_KEY }}
+
+  build-submit-ios-staging:
+    name: Build and submit iOS (staging)
+    needs: deploy-frontend-staging
+    permissions:
+      contents: read
+    uses: ./.github/workflows/store-build-submit.yml
+    with:
+      platform: ios
+      profile: staging
+      runner: macos-latest
+    secrets:
+      EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+      POSTHOG_CLI_API_KEY: ${{ secrets.POSTHOG_CLI_API_KEY }}

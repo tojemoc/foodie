@@ -1,0 +1,90 @@
+name: Store Build and Submit
+
+on:
+  workflow_call:
+    inputs:
+      platform:
+        description: Store platform to build and submit
+        required: true
+        type: string
+      profile:
+        description: EAS build and submit profile
+        required: true
+        type: string
+      runner:
+        description: GitHub Actions runner label
+        required: true
+        type: string
+    secrets:
+      EXPO_TOKEN:
+        required: true
+      POSTHOG_CLI_API_KEY:
+        required: true
+
+jobs:
+  build-submit:
+    runs-on: ${{ inputs.runner }}
+    permissions:
+      contents: read
+    name: Build and submit ${{ inputs.platform }} (${{ inputs.profile }})
+    concurrency:
+      group: store-${{ inputs.profile }}-${{ inputs.platform }}
+      cancel-in-progress: false
+    steps:
+      - uses: useblacksmith/checkout@v1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+
+      - name: Set up Java
+        if: ${{ inputs.platform == 'android' }}
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Set up Android SDK
+        if: ${{ inputs.platform == 'android' }}
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platforms;android-36 build-tools;36.0.0 ndk;27.1.12297006 cmake;3.22.1'
+
+      - name: Install mobile deps
+        working-directory: mobile
+        run: npm ci
+
+      - name: Build store binary locally
+        working-directory: mobile
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          POSTHOG_CLI_API_KEY: ${{ secrets.POSTHOG_CLI_API_KEY }}
+          NODE_ENV: production
+          EAS_BUILD_NO_EXPO_GO_WARNING: 'true'
+        run: |
+          artifact="build.aab"
+          if [ "${{ inputs.platform }}" = "ios" ]; then artifact="build.ipa"; fi
+          echo "ARTIFACT=$artifact" >> "$GITHUB_ENV"
+          npx --yes eas-cli@28.2.0 build \
+            --platform "${{ inputs.platform }}" \
+            --profile "${{ inputs.profile }}" \
+            --local \
+            --non-interactive \
+            --output "./$artifact"
+
+      - name: Submit store binary
+        working-directory: mobile
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: |
+          testflight_setup=""
+          if [ "${{ inputs.platform }}" = "ios" ]; then testflight_setup="--auto-testflight-setup"; fi
+          npx --yes eas-cli@28.2.0 submit \
+            --platform "${{ inputs.platform }}" \
+            --profile "${{ inputs.profile }}" \
+            --path "./$ARTIFACT" \
+            --non-interactive \
+            --wait \
+            $testflight_setup
