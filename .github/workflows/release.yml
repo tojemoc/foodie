@@ -97,7 +97,8 @@ jobs:
     with:
       platform: ios
       profile: production
-      runner: macos-latest
+      # xcode-27 image: iOS 27 SDK required by App Store Connect (ITMS-90725).
+      runner: xcode-27
     secrets:
       EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
       POSTHOG_CLI_API_KEY: ${{ secrets.POSTHOG_CLI_API_KEY }}
