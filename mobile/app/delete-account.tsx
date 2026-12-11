@@ -37,7 +37,7 @@ export default function DeleteAccountScreen() {
       </Section>
 
       <Section title="Data that can remain">
-        Items already shared with a household can remain visible to remaining household members. If you were the last member, the household and its shared inventory are deleted. Local copies on other devices are not remotely erased; remove them by signing out, clearing the app data, or deleting the app on those devices. PostHog analytics, session replay, and error diagnostics are pseudonymous device-level data and are not linked to your Foodie account identity, so they are not deleted as account data. There is no additional account-data retention period after successful deletion.
+        Items already shared with a household can remain visible to remaining household members. If you were the last member, the household and its shared inventory are deleted. Local copies on other devices are not remotely erased; remove them by clearing the app data or deleting the app on those devices. PostHog analytics, session replay, and error diagnostics are pseudonymous device-level data and are not linked to your Foodie account identity, so they are not deleted as account data. Foodie keeps only two deletion-protection markers keyed by the internal account id, userdeletion and userwritefence, for up to 24 hours after successful deletion; they prevent deleted data from being recreated and then expire automatically.
       </Section>
 
       <View style={styles.section}>

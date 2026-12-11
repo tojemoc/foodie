@@ -75,6 +75,8 @@ jobs:
 
   build-submit-stores-production:
     runs-on: self-hosted
+    permissions:
+      contents: read
     name: Build and submit ${{ matrix.platform }} (production)
     needs: deploy-frontend-production
     concurrency:
@@ -86,6 +88,8 @@ jobs:
         platform: [android, ios]
     steps:
       - uses: useblacksmith/checkout@v1
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@v4
         with:
