@@ -1,0 +1,12 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "sk.tjm.foodie",
+      "sha256_cert_fingerprints": [
+        "5A:C1:31:44:43:EC:83:99:EA:B8:CF:B5:65:0C:21:D9:1B:67:43:BF:F3:C8:15:E5:ED:9E:C8:5E:3C:59:C8:11"
+      ]
+    }
+  }
+]

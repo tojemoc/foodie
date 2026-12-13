@@ -239,6 +239,70 @@ export async function copyInventory(
   });
 }
 
+/** Move inventory by union-copying it first, then deleting the source keys. */
+export async function moveInventory(
+  env: Env,
+  fromOwner: string,
+  toOwner: string,
+  actorUserId?: string,
+): Promise<void> {
+  if (fromOwner === toOwner) return;
+  const [modernItems, legacyItems, tombstones] = await Promise.all([
+    env.FOODIE_KV.get<Item[]>(`items:${fromOwner}`, 'json'),
+    env.FOODIE_KV.get<Item[]>(`cards:${fromOwner}`, 'json'),
+    env.FOODIE_KV.get<Tombstone[]>(`tombstones:${fromOwner}`, 'json'),
+  ]);
+  if (modernItems === null && legacyItems === null && tombstones === null) return;
+
+  await copyInventory(env, fromOwner, toOwner, actorUserId);
+  await drainInventoryWrites(fromOwner);
+  await copyInventory(env, fromOwner, toOwner, actorUserId);
+  await Promise.all([
+    env.FOODIE_KV.delete(`items:${fromOwner}`),
+    env.FOODIE_KV.delete(`cards:${fromOwner}`),
+    env.FOODIE_KV.delete(`tombstones:${fromOwner}`),
+  ]);
+}
+
+/** Tombstone every active item in a namespace so stale device caches cannot re-upload it. */
+export async function tombstoneInventoryItems(
+  env: Env,
+  fromOwner: string,
+  toOwner: string,
+  actorUserId?: string,
+): Promise<void> {
+  if (fromOwner === toOwner) return;
+  const items =
+    (await env.FOODIE_KV.get<Item[]>(`items:${fromOwner}`, 'json')) ??
+    (await env.FOODIE_KV.get<Item[]>(`cards:${fromOwner}`, 'json')) ??
+    [];
+  const storedTombstones =
+    (await env.FOODIE_KV.get<Tombstone[]>(`tombstones:${fromOwner}`, 'json')) ?? [];
+  if (!items.length && !storedTombstones.length) return;
+
+  const activeIds = new Set(items.map((item) => item.id));
+  const now = new Date().toISOString();
+  const purgeMarkers = items.map((item) => ({ id: item.id, deletedAt: now, purged: true }));
+  const tombstones = pruneTombstones(mergeTombstones(
+    storedTombstones.filter((t) => !activeIds.has(t.id)),
+    purgeMarkers,
+  ));
+  await enqueueWrite(toOwner, {
+    env,
+    tombstones,
+    mergeTombstonesOnFlush: true,
+    actorUserId,
+  });
+}
+
+/** Self-heals older households whose members still have a personal server inventory. */
+export async function movePersonalInventoryToHousehold(env: Env, userId: string): Promise<void> {
+  const user = await getUser(env, userId);
+  if (!user?.household) return;
+  if (!(await getHousehold(env, user.household))) return;
+  await moveInventory(env, userId, `hh:${user.household}`, userId);
+}
+
 // ── Items (legacy KV key `cards:` still read for migration) ───────────────────
 
 export async function getItems(env: Env, userId: string): Promise<Item[] | null> {

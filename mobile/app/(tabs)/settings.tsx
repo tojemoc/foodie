@@ -18,7 +18,14 @@ import {
   type HouseholdInfo,
 } from '../../src/api/client';
 import { syncOnOpen, pushToRemote } from '../../src/items/sync';
-import { addItem, getItems, makeItem } from '../../src/items/store';
+import {
+  addItem,
+  clearAccountStorage,
+  getItems,
+  makeItem,
+  setItems,
+  setTombstones,
+} from '../../src/items/store';
 import {
   csvImportDedupeKey,
   csvImportStoredItemKey,
@@ -55,6 +62,7 @@ export default function SettingsScreen() {
   const [household, setHousehold] = useState<HouseholdInfo | null>(null);
   const [notificationCleanupFailed, setNotificationCleanupFailed] = useState(false);
   const [joinCode, setJoinCode] = useState('');
+  const [leaveChooserOpen, setLeaveChooserOpen] = useState(false);
   /** Bumped on every household mutation and refresh — a stale in-flight
    *  /household response is dropped instead of overwriting newer state. */
   const hhGen = useRef(0);
@@ -177,42 +185,41 @@ export default function SettingsScreen() {
     setStatus(`Joined household ${code} — inventory is now shared.`);
   }
 
-  async function leaveHouseholdNow(sess: Session | null, token: string | null) {
+  async function leaveHouseholdNow(copy: boolean) {
+    const sess = sessionRef.current;
+    const token = getToken();
     if (!sess || !token || sessionRef.current !== sess || getToken() !== token) {
       setStatus('Sign-in changed — household leave cancelled.');
       return;
     }
+    setLeaveChooserOpen(false);
     setBusy(true);
     setStatus('');
-    const res = await leaveHousehold();
-    setBusy(false);
-    if (sessionRef.current !== sess) return; // session changed mid-call — drop
-    if (res.error) {
-      setStatus(res.error);
-      return;
+    try {
+      if (!(await syncOnOpen())) {
+        setStatus('Sync failed — household leave cancelled so no local changes are lost.');
+        return;
+      }
+      const res = await leaveHousehold(copy);
+      if (sessionRef.current !== sess) return; // session changed mid-call — drop
+      if (res.error) {
+        setStatus(res.error);
+        return;
+      }
+      hhGen.current += 1;
+      setHousehold(null);
+      if (!copy) {
+        setItems([]);
+        setTombstones([]);
+        await clearAccountStorage(sess.userId).catch(() => {});
+      }
+      void syncOnOpen();
+      setStatus(copy
+        ? 'Left household — shared items were copied to your personal inventory.'
+        : 'Left household — shared items were not copied.');
+    } finally {
+      setBusy(false);
     }
-    hhGen.current += 1;
-    setHousehold(null);
-    void syncOnOpen();
-    setStatus('Left household — back to your personal inventory.');
-  }
-
-  function confirmLeaveHousehold() {
-    const sess = sessionRef.current;
-    const token = getToken();
-    const message = 'You keep a copy of the shared items, but new changes stop syncing with the household.';
-    if (Platform.OS === 'web') {
-      if (window.confirm(`Leave household?\n\n${message}`)) void leaveHouseholdNow(sess, token);
-      return;
-    }
-    Alert.alert(
-      'Leave household?',
-      message,
-      [
-        { text: 'Cancel', style: 'cancel' },
-        { text: 'Leave', style: 'destructive', onPress: () => void leaveHouseholdNow(sess, token) },
-      ],
-    );
   }
 
   async function cleanupDeletedAccountNotifications(): Promise<boolean> {
@@ -412,8 +419,8 @@ export default function SettingsScreen() {
         <>
           <SectionTitle>Household</SectionTitle>
           <Text style={styles.muted}>
-            Members share one inventory. Joining merges your items into the shared
-            list; leaving keeps a copy of what you could see.
+            Members share one inventory. Joining moves your server items into the
+            shared list; when leaving, choose whether to copy shared items back.
           </Text>
           {household ? (
             <>
@@ -424,8 +431,29 @@ export default function SettingsScreen() {
                 title="Leave household"
                 variant="secondary"
                 loading={busy}
-                onPress={confirmLeaveHousehold}
+                onPress={() => setLeaveChooserOpen(true)}
               />
+              {leaveChooserOpen && (
+                <View style={styles.choiceBox}>
+                  <Text style={styles.muted}>
+                    Copying gives you a personal snapshot. Without copying, items stay with the
+                    household; if you are the last member, they are deleted with it.
+                  </Text>
+                  <Button
+                    title="Copy items and leave"
+                    variant="secondary"
+                    loading={busy}
+                    onPress={() => void leaveHouseholdNow(true)}
+                  />
+                  <Button
+                    title="Leave without copying"
+                    variant="danger"
+                    loading={busy}
+                    onPress={() => void leaveHouseholdNow(false)}
+                  />
+                  <Button title="Cancel" variant="ghost" onPress={() => setLeaveChooserOpen(false)} />
+                </View>
+              )}
             </>
           ) : (
             <>
@@ -548,6 +576,14 @@ const styles = StyleSheet.create({
     paddingVertical: 12,
   },
   joinRow: { flexDirection: 'row', gap: spacing.sm, alignItems: 'center' },
+  choiceBox: {
+    gap: spacing.sm,
+    backgroundColor: colors.bgElevated,
+    borderColor: colors.border,
+    borderRadius: 12,
+    borderWidth: 1,
+    padding: spacing.md,
+  },
   joinInput: { flex: 1 },
   status: { color: colors.fresh, lineHeight: 20 },
   mono: {

@@ -7,12 +7,14 @@ import {
   getTombstones    as kvGetTombstones,
   mergeTombstones,
   pruneTombstones,
+  movePersonalInventoryToHousehold,
 } from './lib/kv.js';
 
 export async function getItems(request: Request, env: Env): Promise<Response> {
   const { userId, error } = await verifyToken(request, env);
   if (error || !userId) return jsonResponse({ error: error ?? 'Unauthorized' }, 401, env);
 
+  await movePersonalInventoryToHousehold(env, userId);
   const items      = await kvGetItems(env, userId)      ?? [];
   const tombstones = await kvGetTombstones(env, userId) ?? [];
 
@@ -33,6 +35,7 @@ export async function setItems(
     return jsonResponse({ error: 'items must be an array' }, 400, env);
   }
 
+  await movePersonalInventoryToHousehold(env, userId);
   const existing = await kvGetTombstones(env, userId) ?? [];
   const incoming = body.tombstones ?? [];
   const merged   = mergeTombstones(existing, incoming);
@@ -52,6 +55,7 @@ export async function getCardsLegacy(request: Request, env: Env): Promise<Respon
   const { userId, error } = await verifyToken(request, env);
   if (error || !userId) return jsonResponse({ error: error ?? 'Unauthorized' }, 401, env);
 
+  await movePersonalInventoryToHousehold(env, userId);
   const items      = await kvGetItems(env, userId)      ?? [];
   const tombstones = await kvGetTombstones(env, userId) ?? [];
   return jsonResponse({ cards: items, items, tombstones }, 200, env);

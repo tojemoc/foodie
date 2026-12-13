@@ -61,8 +61,6 @@ export const authMagicSend = (email: string) =>
     ok: boolean;
     code?: string;
     token?: string;
-    deepLink?: string;
-    webUrl?: string;
     emailConfigured?: boolean;
   }>('/auth/magic/send', 'POST', { email });
 
@@ -105,8 +103,8 @@ export const createHousehold = () =>
 export const joinHousehold = (code: string) =>
   request<{ household: { code: string; createdBy: string } }>('/household/join', 'POST', { code });
 
-export const leaveHousehold = () =>
-  request<{ ok: boolean }>('/household/leave', 'POST');
+export const leaveHousehold = (copy = true) =>
+  request<{ ok: boolean }>('/household/leave', 'POST', { copy });
 
 export const fetchItems = () =>
   request<{ items: Item[]; tombstones: Tombstone[] }>('/items', 'GET');

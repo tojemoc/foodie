@@ -18,36 +18,55 @@ export default function AuthScreen() {
   const [code, setCode] = useState('');
   const [devCode, setDevCode] = useState('');
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
   const [loading, setLoading] = useState(false);
+  const [sending, setSending] = useState(false);
 
   const normalizedEmail = email.trim().toLowerCase();
 
-  async function onSend() {
-    if (loading) return;
-    setLoading(true);
+  async function requestEmail(
+    submittedEmail: string,
+  ): Promise<{ code?: string } | null> {
+    if (sending) return null;
+    setSending(true);
     setError('');
-    setDevCode('');
-    const submittedEmail = normalizedEmail;
+    setNotice('');
     try {
       const res = await sendMagicLink(submittedEmail);
       if (!res.ok) {
         setError(res.error ?? 'Could not send magic link');
-        return;
+        return null;
       }
       try {
         await AsyncStorage.setItem(LAST_EMAIL_KEY, submittedEmail);
       } catch {
         // Still show send confirmation — email was already delivered.
       }
-      setCode(res.code ?? '');
       setDevCode(res.code ?? '');
-      setSentEmail(submittedEmail);
-      setSent(true);
+      return { code: res.code };
     } catch {
       setError('Could not send magic link');
+      return null;
     } finally {
-      setLoading(false);
+      setSending(false);
     }
+  }
+
+  async function onSend() {
+    const submittedEmail = normalizedEmail;
+    const result = await requestEmail(submittedEmail);
+    if (!result) return;
+    setCode(result.code ?? '');
+    setSentEmail(submittedEmail);
+    setSent(true);
+  }
+
+  async function onResend() {
+    if (!sentEmail) return;
+    const result = await requestEmail(sentEmail);
+    if (!result) return;
+    setCode(result.code ?? '');
+    setNotice(`New sign-in email sent to ${sentEmail}.`);
   }
 
   async function onVerify() {
@@ -75,6 +94,7 @@ export default function AuthScreen() {
     setCode('');
     setDevCode('');
     setError('');
+    setNotice('');
   }
 
   return (
@@ -101,7 +121,7 @@ export default function AuthScreen() {
           <Button
             title="Email magic link"
             onPress={() => void onSend()}
-            loading={loading}
+            loading={sending}
             disabled={!normalizedEmail.includes('@')}
           />
           <Button
@@ -145,13 +165,21 @@ export default function AuthScreen() {
             onSubmitEditing={() => void onVerify()}
           />
           {!!error && <Text style={styles.error}>{error}</Text>}
+          {!!notice && <Text style={styles.ok}>{notice}</Text>}
           <Button
             title="Sign in"
             onPress={() => void onVerify()}
             loading={loading}
             disabled={!code.trim()}
           />
-          <Button title="Use a different email" variant="ghost" onPress={resetEmail} disabled={loading} />
+          <Button
+            title="Resend email"
+            variant="ghost"
+            onPress={() => void onResend()}
+            loading={sending}
+            disabled={loading}
+          />
+          <Button title="Use a different email" variant="ghost" onPress={resetEmail} disabled={loading || sending} />
         </>
       )}
     </View>

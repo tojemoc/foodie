@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { inventoryOwner, mergeItemsByVersion } from '../src/lib/kv.ts';
+import { issueToken } from '../src/auth/jwt.ts';
+import { createHousehold, joinHousehold, leaveHousehold } from '../src/household.ts';
+import { getItems as getItemsEndpoint } from '../src/items.ts';
+import { inventoryOwner, mergeItemsByVersion, putItems } from '../src/lib/kv.ts';
+import type { User } from '../src/types.ts';
 
 const envWithUser = (user: unknown) => ({
   FOODIE_KV: { get: async () => user },
@@ -53,5 +57,162 @@ describe('mergeItemsByVersion', () => {
       [item('a', '2026-01-01T00:00:00Z')],
     );
     assert.equal(merged[0]!.updatedAt, '2026-01-05T00:00:00Z');
+  });
+});
+
+
+class MemoryKV {
+  data = new Map<string, string>();
+
+  async get(key: string, type?: string) {
+    const value = this.data.get(key);
+    if (value === undefined) return null;
+    return type === 'json' ? JSON.parse(value) : value;
+  }
+
+  async put(key: string, value: string) {
+    this.data.set(key, value);
+  }
+
+  async delete(key: string) {
+    this.data.delete(key);
+  }
+
+  async list({ prefix }: { prefix: string }) {
+    return {
+      keys: [...this.data.keys()].filter((name) => name.startsWith(prefix)).map((name) => ({ name })),
+      list_complete: true,
+    };
+  }
+}
+
+function envWith(kv: MemoryKV) {
+  return { FOODIE_KV: kv, JWT_SECRET: 'test-secret' } as never;
+}
+
+function seed(kv: MemoryKV, key: string, value: unknown) {
+  kv.data.set(key, typeof value === 'string' ? value : JSON.stringify(value));
+}
+
+const householdUser: User = {
+  id: 'u1',
+  username: 'jakub',
+  email: 'jakub@example.com',
+  createdAt: '2026-01-01T00:00:00.000Z',
+};
+
+describe('household inventory ownership', () => {
+  it('moves the creator inventory into the new household and removes the personal copy', async () => {
+    const kv = new MemoryKV();
+    seed(kv, 'user:u1', householdUser);
+    seed(kv, 'items:u1', [item('milk', '2026-01-01T00:00:00Z')]);
+    seed(kv, 'tombstones:u1', []);
+    const env = envWith(kv);
+    const token = await issueToken('u1', env);
+
+    const res = await createHousehold(new Request('https://worker.test/household/create', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+    }), env);
+
+    assert.equal(res.status, 200);
+    const storedUser = JSON.parse(kv.data.get('user:u1')!) as User;
+    const owner = storedUser.household!;
+    assert.match(owner, /^[A-Z2-9]{6}$/);
+    assert.deepEqual(
+      (JSON.parse(kv.data.get(`items:hh:${owner}`)!) as Array<{ id: string }>).map((i) => i.id),
+      ['milk'],
+    );
+    assert.equal(kv.data.has('items:u1'), false);
+    assert.equal(kv.data.has('cards:u1'), false);
+    assert.equal(kv.data.has('tombstones:u1'), false);
+  });
+
+
+
+  it('makes both members see the union of their former personal inventories', async () => {
+    const kv = new MemoryKV();
+    const secondUser: User = {
+      id: 'u2',
+      username: 'member',
+      email: 'member@example.com',
+      createdAt: '2026-01-01T00:00:00.000Z',
+    };
+    seed(kv, 'user:u1', householdUser);
+    seed(kv, 'user:u2', secondUser);
+    seed(kv, 'items:u1', [item('creator-item', '2026-01-01T00:00:00Z')]);
+    seed(kv, 'items:u2', [item('member-item', '2026-01-01T00:00:00Z')]);
+    const env = envWith(kv);
+    const creatorToken = await issueToken('u1', env);
+    const memberToken = await issueToken('u2', env);
+
+    const created = await createHousehold(new Request('https://worker.test/household/create', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${creatorToken}` },
+    }), env);
+    const { household } = await created.json() as { household: { code: string } };
+    const joined = await joinHousehold(new Request('https://worker.test/household/join', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${memberToken}` },
+      body: JSON.stringify({ code: household.code }),
+    }), env);
+    assert.equal(joined.status, 200);
+
+    for (const token of [creatorToken, memberToken]) {
+      const res = await getItemsEndpoint(new Request('https://worker.test/items', {
+        headers: { Authorization: `Bearer ${token}` },
+      }), env);
+      const body = await res.json() as { items: Array<{ id: string }> };
+      assert.deepEqual(body.items.map((i) => i.id).sort(), ['creator-item', 'member-item']);
+    }
+    assert.equal(kv.data.has('items:u1'), false);
+    assert.equal(kv.data.has('items:u2'), false);
+  });
+  it('honors leave without copying and deletes the inventory of an empty household', async () => {
+    const kv = new MemoryKV();
+    seed(kv, 'user:u1', { ...householdUser, household: 'ABC123' });
+    seed(kv, 'household:ABC123', { code: 'ABC123', createdBy: 'u1' });
+    seed(kv, 'hhmember:ABC123:u1', '1');
+    seed(kv, 'items:hh:ABC123', [item('shared', '2026-01-01T00:00:00Z')]);
+    const env = envWith(kv);
+    const token = await issueToken('u1', env);
+
+    const res = await leaveHousehold(new Request('https://worker.test/household/leave', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ copy: false }),
+    }), env);
+
+    assert.equal(res.status, 200);
+    assert.equal((JSON.parse(kv.data.get('user:u1')!) as User).household, undefined);
+    assert.equal(kv.data.has('items:u1'), false);
+    assert.equal(kv.data.has('household:ABC123'), false);
+    assert.equal(kv.data.has('items:hh:ABC123'), false);
+    const personalTombstones = JSON.parse(kv.data.get('tombstones:u1')!) as Array<{ id: string; purged?: boolean }>;
+    assert.deepEqual(personalTombstones.map((t) => [t.id, t.purged]), [['shared', true]]);
+
+    // A stale signed-in device may still hold the old shared cache. Its next push
+    // must lose to the purge tombstone instead of recreating a personal copy.
+    await putItems(env, 'u1', [item('shared', '2026-01-02T00:00:00Z')]);
+    assert.deepEqual(JSON.parse(kv.data.get('items:u1') ?? '[]'), []);
+  });
+  it('self-heals an existing member by moving legacy personal inventory before reading items', async () => {
+    const kv = new MemoryKV();
+    seed(kv, 'user:u1', { ...householdUser, household: 'ABC123' });
+    seed(kv, 'household:ABC123', { code: 'ABC123', createdBy: 'u1' });
+    seed(kv, 'hhmember:ABC123:u1', '1');
+    seed(kv, 'items:hh:ABC123', [item('shared', '2026-01-01T00:00:00Z')]);
+    seed(kv, 'cards:u1', [item('legacy-personal', '2026-01-01T00:00:00Z')]);
+    const env = envWith(kv);
+    const token = await issueToken('u1', env);
+
+    const res = await getItemsEndpoint(new Request('https://worker.test/items', {
+      headers: { Authorization: `Bearer ${token}` },
+    }), env);
+
+    assert.equal(res.status, 200);
+    const body = await res.json() as { items: Array<{ id: string }> };
+    assert.deepEqual(body.items.map((i) => i.id).sort(), ['legacy-personal', 'shared']);
+    assert.equal(kv.data.has('cards:u1'), false);
   });
 });

@@ -10,9 +10,11 @@ import {
   getHousehold,
   getUser,
   listHouseholdMemberIds,
+  moveInventory,
   putHousehold,
   putHouseholdMember,
   putUser,
+  tombstoneInventoryItems,
 } from './lib/kv.js';
 
 /** Unambiguous code alphabet — no 0/O, 1/I/L. */
@@ -90,9 +92,8 @@ export async function createHousehold(request: Request, env: Env): Promise<Respo
   user.household = h.code;
   await putUser(env, user);
   // Writes enqueued under the personal namespace before the switch may land
-  // after the first copy — drain them, then copy again so none are stranded.
-  await drainInventoryWrites(user.id);
-  await copyInventory(env, user.id, `hh:${h.code}`, user.id);
+  // after the first copy — move the remaining personal namespace so none are stranded.
+  await moveInventory(env, user.id, `hh:${h.code}`, user.id);
   return jsonResponse({ household: { code: h.code, createdBy: h.createdBy, members: [
     { id: user.id, username: user.username, email: user.email },
   ] } }, 200, env);
@@ -120,10 +121,9 @@ export async function joinHousehold(request: Request, env: Env): Promise<Respons
   if (user.household !== code) {
     user.household = code;
     await putUser(env, user);
-    // Drain writes bound to the personal namespace, then re-copy so nothing
-    // acknowledged pre-switch is left behind in the personal inventory.
-    await drainInventoryWrites(user.id);
-    await copyInventory(env, user.id, `hh:${code}`, user.id);
+    // Drain writes bound to the personal namespace, then move anything
+    // acknowledged pre-switch out of the personal inventory.
+    await moveInventory(env, user.id, `hh:${code}`, user.id);
   }
   return jsonResponse({ household: { code: h.code, createdBy: h.createdBy } }, 200, env);
 }
@@ -132,8 +132,10 @@ export async function leaveHousehold(request: Request, env: Env): Promise<Respon
   const { user, error } = await authedUser(request, env);
   if (!user) return jsonResponse({ error }, 401, env);
 
+  const body = await request.json<{ copy?: boolean }>().catch(() => null);
   const cleanupKey = `leavecleanup:${user.id}`;
-  const persisted = await env.FOODIE_KV.get<{ code?: string }>(cleanupKey, 'json');
+  const persisted = await env.FOODIE_KV.get<{ code?: string; copy?: boolean }>(cleanupKey, 'json');
+  const shouldCopy = (user.household ? body?.copy : persisted?.copy ?? body?.copy) !== false;
   if (!user.household && !persisted?.code) return jsonResponse({ ok: true }, 200, env);
 
   const code = user.household ?? persisted?.code;
@@ -142,16 +144,17 @@ export async function leaveHousehold(request: Request, env: Env): Promise<Respon
 
   if (user.household) {
     if (h) {
-      // Snapshot the shared inventory into the personal namespace FIRST — before
-      // membership removal and before deleteHousehold can erase the shared copy.
-      // Drain queued hh-bound writes so the snapshot includes them.
+      // Snapshot or suppress the shared inventory in the personal namespace FIRST —
+      // before membership removal and before deleteHousehold can erase the shared copy.
+      // Drain queued hh-bound writes so the transfer includes them.
       await drainInventoryWrites(`hh:${code}`);
-      await copyInventory(env, `hh:${code}`, user.id, user.id);
+      if (shouldCopy) await copyInventory(env, `hh:${code}`, user.id, user.id);
+      else await tombstoneInventoryItems(env, `hh:${code}`, user.id, user.id);
     }
-    // Persist the retry target before the membership cutoff. If the final copy
-    // fails, a later leave retry can find the retained household even though
-    // user.household has already been cleared.
-    await env.FOODIE_KV.put(cleanupKey, JSON.stringify({ code }));
+    // Persist the retry target and transfer choice before the membership cutoff.
+    // If the final transfer fails, a later leave retry can find the retained
+    // household even though user.household has already been cleared.
+    await env.FOODIE_KV.put(cleanupKey, JSON.stringify({ code, copy: shouldCopy }));
     await deleteHouseholdMember(env, code, user.id);
     user.household = undefined;
     await putUser(env, user);
@@ -162,18 +165,19 @@ export async function leaveHousehold(request: Request, env: Env): Promise<Respon
     return jsonResponse({ ok: true }, 200, env);
   }
 
-  // Saves bound to hh before the cutoff may still be queued — drain and snapshot
-  // once more so writes after the first snapshot are unioned into personal inventory.
+  // Saves bound to hh before the cutoff may still be queued — drain and repeat
+  // the transfer once more so those writes are copied or suppressed too.
   await drainInventoryWrites(`hh:${code}`);
   let copyError: unknown;
   try {
-    await copyInventory(env, `hh:${code}`, user.id, user.id);
+    if (shouldCopy) await copyInventory(env, `hh:${code}`, user.id, user.id);
+    else await tombstoneInventoryItems(env, `hh:${code}`, user.id, user.id);
   } catch (err) {
     copyError = err;
   }
 
-  // Only a confirmed deletion fence may skip the personal snapshot and still
-  // remove an empty household. Ordinary copy failures keep the household and
+  // Only a confirmed deletion fence may skip the personal transfer and still
+  // remove an empty household. Ordinary transfer failures keep the household and
   // cleanup key as retry state rather than destroying shared inventory.
   const deletionCopyBlocked = copyError instanceof AccountDeletedError;
   if (!copyError || deletionCopyBlocked) {

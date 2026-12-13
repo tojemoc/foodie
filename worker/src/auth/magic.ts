@@ -113,9 +113,7 @@ export async function magicSend(request: Request, env: Env): Promise<Response> {
 
   // Trusted frontend origin only — never echo the request Origin into emailed links.
   const origin = (env.FRONTEND_ORIGIN || 'https://foodie.tjm.sk').replace(/\/$/, '');
-  const webUrl   = `${origin}/?magic=${encodeURIComponent(token)}`;
-  const appUrl   = `${origin}/auth/verify?token=${encodeURIComponent(token)}`;
-  const deepLink = `foodie://auth/verify?token=${encodeURIComponent(token)}`;
+  const appUrl = `${origin}/auth/verify?token=${encodeURIComponent(token)}`;
 
   if (!env.BREVO_API_KEY) {
     if (!magicDevEchoEnabled(env)) {
@@ -126,9 +124,7 @@ export async function magicSend(request: Request, env: Env): Promise<Response> {
       ok: true,
       code,
       token,
-      deepLink,
       appUrl,
-      webUrl,
       emailConfigured: false,
     }, 200, env);
   }
@@ -138,8 +134,8 @@ export async function magicSend(request: Request, env: Env): Promise<Response> {
     to:        email,
     fromEmail: env.EMAIL_FROM      || 'foodie@tjm.sk',
     fromName:  env.EMAIL_FROM_NAME || 'Foodie',
-    subject:   'Your Foodie sign-in link',
-    html:      buildEmailHtml({ webUrl, appUrl, deepLink, code }),
+    subject:   'Your Foodie sign-in code',
+    html:      buildMagicEmailHtml({ appUrl, code }),
   });
 
   if (!result.ok) {
@@ -186,41 +182,27 @@ export async function magicVerify(request: Request, env: Env): Promise<Response>
   return jsonResponse({ token: jwtToken, userId: data.userId, username: user.username }, 200, env);
 }
 
-function buildEmailHtml(opts: { webUrl: string; appUrl: string; deepLink: string; code: string }): string {
-  const { webUrl, appUrl, deepLink, code } = opts;
+export function buildMagicEmailHtml(opts: { appUrl: string; code: string }): string {
+  const { appUrl, code } = opts;
   return `
     <div style="font-family:system-ui,sans-serif;max-width:480px;margin:0 auto;padding:32px 24px;background:#f9f9fb;border-radius:12px">
       <h1 style="font-size:24px;font-weight:700;margin:0 0 8px;color:#0a0a0f">Sign in to Foodie</h1>
-      <p style="color:#555;margin:0 0 28px;line-height:1.6">
-        Use the button below, open the Foodie app link, or enter the passcode.
-        This sign-in expires in <strong>15 minutes</strong> and can only be used once.
+      <p style="color:#555;margin:0 0 24px;line-height:1.6">
+        Open Foodie on this device, or enter the passcode. This sign-in expires in
+        <strong>15 minutes</strong> and can only be used once.
       </p>
-      <a href="${webUrl}"
-         style="display:inline-block;padding:14px 28px;background:linear-gradient(135deg,#7c6dfa,#fa6d9a);color:white;text-decoration:none;border-radius:10px;font-weight:600;font-size:16px">
-        Open sign-in page
+      <a href="${appUrl}"
+         style="display:inline-block;padding:14px 28px;background:#2fd88f;color:#07130d;text-decoration:none;border-radius:10px;font-weight:700;font-size:16px">
+        Open Foodie
       </a>
       <p style="color:#555;margin:28px 0 8px;line-height:1.6">
-        Or enter this passcode in the Foodie app:
+        Passcode:
       </p>
       <p style="margin:0 0 24px;font-size:32px;letter-spacing:0.25em;font-weight:700;font-family:ui-monospace,monospace;color:#0a0a0f">
         ${code}
       </p>
-      <p style="color:#555;margin:0 0 8px;line-height:1.6">
-        Foodie installed — open the app:
-      </p>
-      <p style="margin:0 0 20px">
-        <a href="${appUrl}" style="color:#7c6dfa;word-break:break-all">${appUrl}</a>
-      </p>
-      <p style="color:#555;margin:0 0 8px;line-height:1.6">
-        SideStore direct link (foodie://):
-      </p>
-      <p style="margin:0 0 24px">
-        <a href="${deepLink}" style="color:#7c6dfa;word-break:break-all">${deepLink}</a>
-      </p>
       <p style="color:#999;font-size:12px;margin:0;line-height:1.6">
-        If you didn't request this, you can safely ignore this email.<br/>
-        Web handoff (does not sign you in until you confirm):<br/>
-        <a href="${webUrl}" style="color:#7c6dfa;word-break:break-all">${webUrl}</a>
+        If you didn't request this, you can safely ignore this email.
       </p>
     </div>`;
 }
