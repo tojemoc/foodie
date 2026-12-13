@@ -176,6 +176,7 @@ export async function leaveHousehold(request: Request, env: Env): Promise<Respon
   }
 
   if (!h) {
+    if (shouldCopy) await clearImportedBackupVersions(env, user.id, code);
     await env.FOODIE_KV.delete(cleanupKey);
     return jsonResponse({ ok: true }, 200, env);
   }

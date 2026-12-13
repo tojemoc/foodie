@@ -300,6 +300,26 @@ describe('household inventory ownership', () => {
     );
   });
 
+  it('retires backup markers when a copy-back leave retry finds the household gone', async () => {
+    const kv = new MemoryKV();
+    seed(kv, 'user:u1', householdUser);
+    seed(kv, 'leavecleanup:u1', { code: 'ABC123', copy: true });
+    const marker = importedBackupKey('ABC123', 'milk', '2026-01-01T00:00:00Z');
+    seed(kv, marker, '1');
+    const env = envWith(kv);
+    const token = await issueToken('u1', env);
+
+    const res = await leaveHousehold(new Request('https://worker.test/household/leave', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ copy: true }),
+    }), env);
+
+    assert.equal(res.status, 200);
+    assert.equal(kv.data.has(marker), false);
+    assert.equal(kv.data.has('leavecleanup:u1'), false);
+  });
+
   it('makes both members see the union of their former personal inventories', async () => {
     const kv = new MemoryKV();
     const secondUser: User = {
