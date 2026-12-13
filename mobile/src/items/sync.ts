@@ -3,6 +3,7 @@ import { mergeItems } from './merge';
 import {
   getItems,
   getStorageGeneration,
+  getStorageMutationRevision,
   getTombstones,
   setItems,
   setTombstones,
@@ -77,11 +78,19 @@ export async function pushToRemote(expectedGen?: number): Promise<boolean> {
   try {
     const items = getItems();
     const tombstones = getTombstones();
+    const mutationRevision = getStorageMutationRevision();
     if (gen !== getStorageGeneration()) return false;
 
     const { error } = await pushItems(items, tombstones);
     if (error) throw new Error(error);
     if (gen !== getStorageGeneration()) return false;
+    // A successful upload covered only the snapshot above. Edits made while it
+    // was in flight still need another sync, so destructive callers must not
+    // treat this as a clean preflight.
+    if (mutationRevision !== getStorageMutationRevision()) {
+      setStatus('error', 'Newer local changes need another sync');
+      return false;
+    }
     setStatus('synced', 'Synced');
     return true;
   } catch {

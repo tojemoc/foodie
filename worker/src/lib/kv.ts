@@ -153,6 +153,11 @@ export async function getAndDeleteMagicLink(
 export const getHousehold = (env: Env, code: string) =>
   env.FOODIE_KV.get<Household>(`household:${code}`, 'json');
 
+export const householdDeletionKey = (code: string) => `hhdeleting:${code}`;
+
+export const isHouseholdDeletionActive = async (env: Env, code: string) =>
+  (await env.FOODIE_KV.get(householdDeletionKey(code))) !== null;
+
 export const putHousehold = (env: Env, h: Household) =>
   env.FOODIE_KV.put(`household:${h.code}`, JSON.stringify(h));
 
@@ -221,8 +226,15 @@ export async function copyInventory(
     env.FOODIE_KV.get<Tombstone[]>(`tombstones:${fromOwner}`, 'json'),
     env.FOODIE_KV.get<Tombstone[]>(`tombstones:${toOwner}`, 'json'),
   ]);
+  const visibleFromIds = new Set((fromItems ?? []).map((item) => item.id));
   const transferable = (list: Tombstone[] | null) =>
-    (list ?? []).filter((t) => !toOwner.startsWith('hh:') || !t.householdLeave);
+    (list ?? []).filter((t) => {
+      if (toOwner.startsWith('hh:') && t.householdLeave) return false;
+      // A shared item copied back to personal makes an older leave-suppression
+      // marker for that same item obsolete; ordinary deletion tombstones stay.
+      if (fromOwner.startsWith('hh:') && t.householdLeave && visibleFromIds.has(t.id)) return false;
+      return true;
+    });
   const tombstones = pruneTombstones(mergeTombstones(transferable(toTomb), transferable(fromTomb)));
   const gone = new Set(tombstones.map((t) => t.id));
   const items = mergeItemsByVersion(toItems ?? [], fromItems ?? []).filter(
@@ -237,6 +249,10 @@ export async function copyInventory(
     items,
     tombstones,
     mergeTombstonesOnFlush: true,
+    obsoleteHouseholdLeaveIds:
+      fromOwner.startsWith('hh:') && !toOwner.startsWith('hh:')
+        ? [...visibleFromIds]
+        : undefined,
     actorUserId,
   });
 }
@@ -249,6 +265,16 @@ export async function moveInventory(
   actorUserId?: string,
 ): Promise<void> {
   if (fromOwner === toOwner) return;
+  const canMoveIntoDestination = async () => {
+    if (!toOwner.startsWith('hh:')) return true;
+    const code = toOwner.slice(3);
+    const [household, deleting] = await Promise.all([
+      getHousehold(env, code),
+      isHouseholdDeletionActive(env, code),
+    ]);
+    return !!household && !deleting;
+  };
+  if (!(await canMoveIntoDestination())) return;
   const [modernItems, legacyItems, tombstones] = await Promise.all([
     env.FOODIE_KV.get<Item[]>(`items:${fromOwner}`, 'json'),
     env.FOODIE_KV.get<Item[]>(`cards:${fromOwner}`, 'json'),
@@ -259,6 +285,9 @@ export async function moveInventory(
   await copyInventory(env, fromOwner, toOwner, actorUserId);
   await drainInventoryWrites(fromOwner);
   await copyInventory(env, fromOwner, toOwner, actorUserId);
+  // The copies above are non-destructive; only removing the source must be
+  // blocked when teardown began while those copies were in flight.
+  if (!(await canMoveIntoDestination())) return;
   await Promise.all([
     env.FOODIE_KV.delete(`items:${fromOwner}`),
     env.FOODIE_KV.delete(`cards:${fromOwner}`),
@@ -373,9 +402,8 @@ export function mergeItemsByVersion(a: Item[], b: Item[]): Item[] {
 }
 
 /**
- * Per-isolate write coalescer — rapid saves keep only the latest payload.
- * Items and tombstones share one queue so a POST’s pair stays in sync when
- * later requests coalesce over it.
+ * Per-isolate write coalescer — item payloads union because absence is not a
+ * delete; tombstones still use the latest writer's exact-vs-merge semantics.
  */
 type PendingWrite = {
   env: Env;
@@ -388,6 +416,7 @@ type PendingWrite = {
    * onto an item batch.
    */
   mergeTombstonesOnFlush?: boolean;
+  obsoleteHouseholdLeaveIds?: string[];
   waiters: Array<{ resolve: () => void; reject: (err: unknown) => void }>;
 };
 const pendingWrites = new Map<string, PendingWrite>();
@@ -400,6 +429,7 @@ function enqueueWrite(
     items?: Item[];
     tombstones?: Tombstone[];
     mergeTombstonesOnFlush?: boolean;
+    obsoleteHouseholdLeaveIds?: string[];
     actorUserId?: string;
   },
 ): Promise<void> {
@@ -410,11 +440,23 @@ function enqueueWrite(
       if (patch.actorUserId && !existing.actorUserIds.includes(patch.actorUserId)) {
         existing.actorUserIds.push(patch.actorUserId);
       }
-      if (patch.items !== undefined) existing.items = patch.items;
+      if (patch.items !== undefined) {
+        existing.items = existing.items
+          ? mergeItemsByVersion(existing.items, patch.items)
+          : patch.items;
+      }
       if (patch.tombstones !== undefined) {
         existing.tombstones = patch.tombstones;
         // Last tombstone writer wins exact-vs-merge semantics.
         existing.mergeTombstonesOnFlush = patch.mergeTombstonesOnFlush;
+      }
+      if (patch.obsoleteHouseholdLeaveIds) {
+        existing.obsoleteHouseholdLeaveIds = [
+          ...new Set([
+            ...(existing.obsoleteHouseholdLeaveIds ?? []),
+            ...patch.obsoleteHouseholdLeaveIds,
+          ]),
+        ];
       }
       existing.waiters.push({ resolve, reject });
     } else {
@@ -424,6 +466,7 @@ function enqueueWrite(
         items: patch.items,
         tombstones: patch.tombstones,
         mergeTombstonesOnFlush: patch.mergeTombstonesOnFlush,
+        obsoleteHouseholdLeaveIds: patch.obsoleteHouseholdLeaveIds,
         waiters: [{ resolve, reject }],
       });
     }
@@ -438,10 +481,13 @@ export async function putItems(
   tombstones?: Tombstone[],
 ): Promise<void> {
   const owner = await inventoryOwner(env, userId);
+  const ownerTombstones = owner.startsWith('hh:')
+    ? tombstones?.filter((t) => !t.householdLeave)
+    : tombstones;
   return enqueueWrite(owner, {
     env,
     items,
-    tombstones,
+    tombstones: ownerTombstones,
     // Item batches re-merge against KV on flush so coalesced POSTs cannot drop deletes.
     mergeTombstonesOnFlush: tombstones !== undefined ? true : undefined,
     actorUserId: userId,
@@ -479,15 +525,34 @@ async function flushInventoryWrites(userId: string): Promise<void> {
         if (batch.tombstones !== undefined) {
           let toWrite = batch.tombstones;
           if (batch.mergeTombstonesOnFlush) {
-            const stored =
-              (await batch.env.FOODIE_KV.get<Tombstone[]>(`tombstones:${userId}`, 'json')) ?? [];
+            const obsoleteLeaveIds = new Set(batch.obsoleteHouseholdLeaveIds ?? []);
+            const stored = (
+              (await batch.env.FOODIE_KV.get<Tombstone[]>(`tombstones:${userId}`, 'json')) ?? []
+            ).filter((t) => !t.householdLeave || !obsoleteLeaveIds.has(t.id));
             toWrite = pruneTombstones(mergeTombstones(stored, batch.tombstones));
+          }
+          if (userId.startsWith('hh:')) {
+            toWrite = toWrite.filter((t) => !t.householdLeave);
           }
           mergedTombstones = toWrite;
           await batch.env.FOODIE_KV.put(
             `tombstones:${userId}`,
             JSON.stringify(toWrite),
           );
+        }
+        if (batch.items === undefined && mergedTombstones?.some((t) => t.householdLeave)) {
+          const suppressedIds = new Set(
+            mergedTombstones.filter((t) => t.householdLeave).map((t) => t.id),
+          );
+          const storedItems =
+            ((await batch.env.FOODIE_KV.get<Item[]>(`items:${userId}`, 'json')) ??
+              (await batch.env.FOODIE_KV.get<Item[]>(`cards:${userId}`, 'json'))) ??
+            [];
+          const retained = storedItems.filter((item) => !suppressedIds.has(item.id));
+          if (retained.length !== storedItems.length) {
+            await batch.env.FOODIE_KV.put(`items:${userId}`, JSON.stringify(retained));
+            await batch.env.FOODIE_KV.delete(`cards:${userId}`);
+          }
         }
         if (batch.items !== undefined) {
           // Server-side reconciliation: a stale POST must not drop items another

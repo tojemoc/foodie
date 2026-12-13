@@ -9,6 +9,8 @@ import {
   drainInventoryWrites,
   getHousehold,
   getUser,
+  householdDeletionKey,
+  isHouseholdDeletionActive,
   listHouseholdMemberIds,
   moveInventory,
   putHousehold,
@@ -109,6 +111,9 @@ export async function joinHousehold(request: Request, env: Env): Promise<Respons
 
   const h = await getHousehold(env, code);
   if (!h) return jsonResponse({ error: 'No household with that code' }, 404, env);
+  if (await isHouseholdDeletionActive(env, code)) {
+    return jsonResponse({ error: 'Household is being deleted' }, 409, env);
+  }
   if (user.household && user.household !== code) {
     return jsonResponse({ error: 'Already in a household — leave it first' }, 409, env);
   }
@@ -117,6 +122,15 @@ export async function joinHousehold(request: Request, env: Env): Promise<Respons
   // the owner switch — the copy is idempotent and does not depend on the
   // device's local cache being populated.
   await copyInventory(env, user.id, `hh:${code}`, user.id);
+  // The copy is non-destructive. Before membership or the destructive move can
+  // commit, reject a join that raced the creator's teardown marker.
+  const [current, deletionActive] = await Promise.all([
+    getHousehold(env, code),
+    isHouseholdDeletionActive(env, code),
+  ]);
+  if (!current || deletionActive) {
+    return jsonResponse({ error: 'Household is being deleted' }, 409, env);
+  }
   await putHouseholdMember(env, code, user.id);
   if (user.household !== code) {
     user.household = code;
@@ -232,6 +246,11 @@ export async function deleteHouseholdByCreator(request: Request, env: Env): Prom
   }
   if (!h && !persisted) return jsonResponse({ ok: true }, 200, env);
 
+  // Mark teardown before capturing members: joins that see this marker stop
+  // before their destructive personal-inventory move, and self-healing moves
+  // refuse to delete personal copies while the final snapshot is delivered.
+  await env.FOODIE_KV.put(householdDeletionKey(code), '1');
+
   const memberIds = uniqueIds([
     ...(persisted?.memberIds ?? []),
     ...(await listHouseholdMemberIds(env, code)),
@@ -264,6 +283,7 @@ export async function deleteHouseholdByCreator(request: Request, env: Env): Prom
       }
     }
   }
+  await env.FOODIE_KV.delete(householdDeletionKey(code));
   await env.FOODIE_KV.delete(cleanupKey);
   return jsonResponse({ ok: true }, 200, env);
 }

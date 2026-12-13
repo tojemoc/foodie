@@ -137,7 +137,7 @@ export default function VerifyScreen() {
       {isWeb && !!paramCredential && !/^\d{6}$/.test(paramCredential) && (
         <Button
           title="Continue in this browser"
-          onPress={() => void onVerify(paramCredential)}
+          onPress={() => void onVerify()}
           loading={loading}
         />
       )}

@@ -52,6 +52,15 @@ export function getStorageGeneration(): number {
   return _generation;
 }
 
+export function getStorageMutationRevision(): number {
+  return _mutations;
+}
+
+/** Invalidate in-flight syncs after a server-side inventory ownership change. */
+export function invalidateInventorySync(): void {
+  _generation += 1;
+}
+
 /**
  * Switch the active local inventory namespace.
  * Does not merge data between namespaces — call loadFromStorage() after.

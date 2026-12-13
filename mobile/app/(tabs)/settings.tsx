@@ -23,6 +23,8 @@ import {
   addItem,
   clearAccountStorage,
   getItems,
+  getStorageMutationRevision,
+  invalidateInventorySync,
   makeItem,
   setItems,
   setTombstones,
@@ -161,6 +163,7 @@ export default function SettingsScreen() {
       return;
     }
     hhGen.current += 1;
+    invalidateInventorySync();
     setHousehold(res.household);
     void syncOnOpen();
     setStatus(`Household created — share code ${res.household.code} so others can join.`);
@@ -181,6 +184,7 @@ export default function SettingsScreen() {
     }
     setJoinCode('');
     hhGen.current += 1;
+    invalidateInventorySync();
     await refresh();
     if (sessionRef.current !== sess) return; // recheck after the awaited refresh
     void syncOnOpen();
@@ -202,6 +206,7 @@ export default function SettingsScreen() {
         setStatus('Sync failed — household leave cancelled so no local changes are lost.');
         return;
       }
+      const mutationBeforeLeave = getStorageMutationRevision();
       const res = await leaveHousehold(copy);
       if (sessionRef.current !== sess) return; // session changed mid-call — drop
       if (res.error) {
@@ -209,8 +214,9 @@ export default function SettingsScreen() {
         return;
       }
       hhGen.current += 1;
+      invalidateInventorySync();
       setHousehold(null);
-      if (!copy) {
+      if (!copy && getStorageMutationRevision() === mutationBeforeLeave) {
         setItems([]);
         setTombstones([]);
         await clearAccountStorage(sess.userId).catch(() => {});
@@ -247,6 +253,7 @@ export default function SettingsScreen() {
         return;
       }
       hhGen.current += 1;
+      invalidateInventorySync();
       setHousehold(null);
       void syncOnOpen();
       setStatus('Household deleted — every member received a personal copy of its final inventory.');
