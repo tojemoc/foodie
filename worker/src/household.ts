@@ -1,4 +1,4 @@
-import type { Env, Household } from './types.js';
+import type { Env, Household, User } from './types.js';
 import { jsonResponse } from './lib/http.js';
 import { verifyToken } from './auth/jwt.js';
 import {
@@ -28,6 +28,18 @@ function newCode(): string {
   const bytes = new Uint8Array(CODE_LEN);
   crypto.getRandomValues(bytes);
   return Array.from(bytes, (b) => CODE_ALPHABET[b % CODE_ALPHABET.length]).join('');
+}
+
+async function putUserWithRateLimitRetry(env: Env, user: User): Promise<void> {
+  try {
+    await putUser(env, user);
+  } catch (err) {
+    if (err instanceof AccountDeletedError) throw err;
+    // KV allows roughly one write per second to a user key. Rollback must not
+    // strand membership state because the join write just used that allowance.
+    await new Promise((resolve) => setTimeout(resolve, 1100));
+    await putUser(env, user);
+  }
 }
 
 async function authedUser(request: Request, env: Env) {
@@ -132,13 +144,27 @@ export async function joinHousehold(request: Request, env: Env): Promise<Respons
   if (!current || deletionActive) {
     return jsonResponse({ error: 'Household is being deleted' }, 409, env);
   }
+  const alreadyMember = user.household === code;
   await putHouseholdMember(env, code, user.id);
-  if (user.household !== code) {
+  if (await isHouseholdDeletionActive(env, code)) {
+    // An idempotent retry by an existing member must stay registered so
+    // teardown's recipient capture still includes them. Only roll back a
+    // membership created by this new join attempt.
+    if (!alreadyMember) await deleteHouseholdMember(env, code, user.id);
+    return jsonResponse({ error: 'Household is being deleted' }, 409, env);
+  }
+  if (!alreadyMember) {
     user.household = code;
     await putUser(env, user);
     // Share anything acknowledged pre-switch; the personal copy is retained
     // because another isolate may already have acknowledged a write to it.
     await moveInventory(env, user.id, `hh:${code}`, user.id);
+    if (await isHouseholdDeletionActive(env, code)) {
+      await deleteHouseholdMember(env, code, user.id);
+      user.household = undefined;
+      await putUserWithRateLimitRetry(env, user);
+      return jsonResponse({ error: 'Household is being deleted' }, 409, env);
+    }
   }
   return jsonResponse({ household: { code: h.code, createdBy: h.createdBy } }, 200, env);
 }

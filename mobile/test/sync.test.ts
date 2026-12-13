@@ -94,10 +94,11 @@ describe('inventory sync mutation revisions', () => {
     resetInventory();
     const deletedAt = new Date().toISOString();
     store.setTombstones([{ id: 'gone', deletedAt, item: item('gone') }]);
-    store.invalidateInventorySync();
     failStorageWrites = true;
     try {
-      await assert.rejects(store.restoreTombstone('gone'));
+      const restore = store.restoreTombstone('gone');
+      store.invalidateInventorySync();
+      await assert.rejects(restore);
       assert.equal(store.getItems().length, 0);
       assert.equal(store.getTombstones()[0]?.restoredAt, undefined);
     } finally {

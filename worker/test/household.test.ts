@@ -8,7 +8,7 @@ import {
   leaveHousehold,
 } from '../src/household.ts';
 import { getItems as getItemsEndpoint, setItems as setItemsEndpoint } from '../src/items.ts';
-import { inventoryOwner, mergeItemsByVersion, putItems } from '../src/lib/kv.ts';
+import { copyInventory, inventoryOwner, mergeItemsByVersion, putItems } from '../src/lib/kv.ts';
 import type { User } from '../src/types.ts';
 
 const envWithUser = (user: unknown) => ({
@@ -91,6 +91,22 @@ class MemoryKV {
   }
 }
 
+class GatedFenceKV extends MemoryKV {
+  releaseFence!: () => void;
+  fenceGate = new Promise<void>((resolve) => {
+    this.releaseFence = resolve;
+  });
+  fenceSeen = false;
+
+  override async get(key: string, type?: string) {
+    if (key === 'userwritefence:u1' && !this.fenceSeen) {
+      this.fenceSeen = true;
+      await this.fenceGate;
+    }
+    return super.get(key, type);
+  }
+}
+
 function envWith(kv: MemoryKV) {
   return { FOODIE_KV: kv, JWT_SECRET: 'test-secret' } as never;
 }
@@ -101,6 +117,20 @@ function seed(kv: MemoryKV, key: string, value: unknown) {
 
 function importedBackupKey(code: string, id: string, updatedAt: string): string {
   return `hhimported:u1:${code}:${encodeURIComponent(id)}:${encodeURIComponent(updatedAt)}`;
+}
+
+function importedVersionRecorded(kv: MemoryKV, code: string, id: string, updatedAt: string): boolean {
+  const prefix = `hhimported:u1:${code}:`;
+  for (const [key, value] of kv.data) {
+    if (!key.startsWith(prefix)) continue;
+    if (key.slice(prefix.length).startsWith('#batch:')) {
+      const rows = JSON.parse(value) as Array<{ id: string; updatedAt: string }>;
+      if (rows.some((row) => row.id === id && row.updatedAt === updatedAt)) return true;
+    } else if (key === importedBackupKey(code, id, updatedAt)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 const householdUser: User = {
@@ -142,6 +172,33 @@ describe('household inventory ownership', () => {
 
 
 
+  it('checkpoints a large import with one resumable batch record', async () => {
+    const kv = new MemoryKV();
+    seed(kv, 'user:u1', householdUser);
+    seed(kv, 'items:u1', Array.from({ length: 1001 }, (_, index) =>
+      item(`item-${index}`, '2026-01-01T00:00:00Z'),
+    ));
+    const env = envWith(kv);
+    const token = await issueToken('u1', env);
+
+    const res = await createHousehold(new Request('https://worker.test/household/create', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+    }), env);
+
+    assert.equal(res.status, 200);
+    const { household } = await res.json() as { household: { code: string } };
+    const checkpointKeys = [...kv.data.keys()].filter((key) =>
+      key.startsWith(`hhimported:u1:${household.code}:`),
+    );
+    assert.equal(checkpointKeys.length, 1);
+    assert.equal(checkpointKeys[0]!.includes(':#batch:'), true);
+    assert.equal(
+      importedVersionRecorded(kv, household.code, 'item-1000', '2026-01-01T00:00:00Z'),
+      true,
+    );
+  });
+
   it('still imports a genuinely late personal write that was not checkpointed', async () => {
     const kv = new MemoryKV();
     seed(kv, 'user:u1', householdUser);
@@ -167,7 +224,7 @@ describe('household inventory ownership', () => {
     const body = await res.json() as { items: Array<{ id: string }> };
     assert.deepEqual(body.items.map((i) => i.id).sort(), ['late-write', 'milk']);
     assert.equal(
-      kv.data.has(importedBackupKey(household.code, 'late-write', '2026-01-02T00:00:00Z')),
+      importedVersionRecorded(kv, household.code, 'late-write', '2026-01-02T00:00:00Z'),
       true,
     );
   });
@@ -200,7 +257,7 @@ describe('household inventory ownership', () => {
     assert.deepEqual(JSON.parse(kv.data.get(`items:hh:${household.code}`)!), []);
     assert.deepEqual(JSON.parse(kv.data.get('items:u1')!), []);
     assert.equal(
-      kv.data.has(importedBackupKey(household.code, 'milk', '2026-01-02T00:00:00Z')),
+      importedVersionRecorded(kv, household.code, 'milk', '2026-01-02T00:00:00Z'),
       true,
     );
   });
@@ -262,6 +319,85 @@ describe('household inventory ownership', () => {
       (JSON.parse(kv.data.get('items:u1')!) as Array<{ id: string }>).map((i) => i.id),
       ['late-write'],
     );
+  });
+
+  it('removes checkpointed backups on no-copy leave after tombstone expiry but keeps new writes', async () => {
+    const kv = new MemoryKV();
+    seed(kv, 'user:u1', householdUser);
+    seed(kv, 'items:u1', [item('milk', '2026-01-01T00:00:00Z')]);
+    const env = envWith(kv);
+    const token = await issueToken('u1', env);
+
+    const created = await createHousehold(new Request('https://worker.test/household/create', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+    }), env);
+    const { household } = await created.json() as { household: { code: string } };
+    seed(kv, 'items:u1', [
+      item('milk', '2026-01-01T00:00:00Z'),
+      item('late-write', '2026-01-02T00:00:00Z'),
+    ]);
+    const expired = new Date(Date.now() - 31 * 24 * 60 * 60 * 1000).toISOString();
+    seed(kv, `items:hh:${household.code}`, []);
+    seed(kv, `tombstones:hh:${household.code}`, [{ id: 'milk', deletedAt: expired }]);
+
+    const res = await leaveHousehold(new Request('https://worker.test/household/leave', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ copy: false }),
+    }), env);
+
+    assert.equal(res.status, 200);
+    assert.deepEqual(
+      (JSON.parse(kv.data.get('items:u1')!) as Array<{ id: string }>).map((i) => i.id),
+      ['late-write'],
+    );
+    const tombstones = JSON.parse(kv.data.get('tombstones:u1')!) as Array<{ id: string; householdLeave?: boolean; purged?: boolean }>;
+    assert.equal(tombstones.some((t) => t.id === 'milk'), false);
+    assert.equal(tombstones.some((t) => t.id === 'late-write'), false);
+  });
+
+  it('keeps a newer same-id personal write racing checkpointed backup cleanup', async () => {
+    class RacingKV extends MemoryKV {
+      armed = false;
+      raced = false;
+
+      override async get(key: string, type?: string) {
+        const value = await super.get(key, type);
+        if (this.armed && key === 'items:u1' && !this.raced) {
+          this.raced = true;
+          seed(this, key, [item('milk', '2026-01-03T00:00:00Z')]);
+        }
+        return value;
+      }
+    }
+    const kv = new RacingKV();
+    seed(kv, 'user:u1', householdUser);
+    seed(kv, 'items:u1', [item('milk', '2026-01-01T00:00:00Z')]);
+    const env = envWith(kv);
+    const token = await issueToken('u1', env);
+
+    const created = await createHousehold(new Request('https://worker.test/household/create', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+    }), env);
+    const { household } = await created.json() as { household: { code: string } };
+    seed(kv, 'items:u1', [item('milk', '2026-01-01T00:00:00Z')]);
+    const expired = new Date(Date.now() - 31 * 24 * 60 * 60 * 1000).toISOString();
+    seed(kv, `items:hh:${household.code}`, []);
+    seed(kv, `tombstones:hh:${household.code}`, [{ id: 'milk', deletedAt: expired }]);
+
+    kv.armed = true;
+    const res = await leaveHousehold(new Request('https://worker.test/household/leave', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ copy: false }),
+    }), env);
+
+    assert.equal(res.status, 200);
+    assert.equal(kv.raced, true);
+    const items = JSON.parse(kv.data.get('items:u1')!) as Array<{ id: string; updatedAt: string }>;
+    assert.deepEqual(items.map((i) => [i.id, i.updatedAt]), [['milk', '2026-01-03T00:00:00Z']]);
   });
 
   it('reimports an active personal kept copy after leaving and rejoining', async () => {
@@ -690,6 +826,84 @@ describe('household inventory ownership', () => {
     assert.equal(tombstones.some((t) => t.id === 'deleted-elsewhere'), true);
   });
 
+  it('invalidates an earlier pending leave marker when copy-back is coalesced', async () => {
+    const kv = new GatedFenceKV();
+    seed(kv, 'user:u1', householdUser);
+    seed(kv, 'items:hh:ABC123', [item('shared', '2026-01-01T00:00:00Z')]);
+    const env = envWith(kv);
+
+    const plusOneHour = new Date(Date.now() - 1000 + 60 * 60 * 1000)
+      .toISOString()
+      .replace('Z', '+01:00');
+    const leaveWrite = putItems(env, 'u1', [], [{
+      id: 'shared',
+      deletedAt: plusOneHour,
+      purged: true,
+      householdLeave: true,
+    }]);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const copyBack = copyInventory(env, 'hh:ABC123', 'u1', 'u1');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    kv.releaseFence();
+    await Promise.all([leaveWrite, copyBack]);
+
+    const items = JSON.parse(kv.data.get('items:u1')!) as Array<{ id: string }>;
+    assert.deepEqual(items.map((i) => i.id), ['shared']);
+    const tombstones = JSON.parse(kv.data.get('tombstones:u1') ?? '[]') as Array<{ id: string; householdLeave?: boolean }>;
+    assert.equal(tombstones.some((t) => t.id === 'shared' && t.householdLeave), false);
+  });
+
+  it('keeps a later pending leave marker when it follows copy-back', async () => {
+    const kv = new GatedFenceKV();
+    seed(kv, 'user:u1', householdUser);
+    seed(kv, 'items:hh:ABC123', [item('shared', '2026-01-01T00:00:00Z')]);
+    const env = envWith(kv);
+
+    const copyBack = copyInventory(env, 'hh:ABC123', 'u1', 'u1');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const leaveWrite = putItems(env, 'u1', [], [{
+      id: 'shared',
+      deletedAt: new Date().toISOString(),
+      purged: true,
+      householdLeave: true,
+    }]);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    kv.releaseFence();
+    await Promise.all([copyBack, leaveWrite]);
+
+    assert.deepEqual(JSON.parse(kv.data.get('items:u1')!), []);
+    const tombstones = JSON.parse(kv.data.get('tombstones:u1')!) as Array<{ id: string; householdLeave?: boolean }>;
+    assert.equal(tombstones.some((t) => t.id === 'shared' && t.householdLeave), true);
+  });
+
+  it('does not let an expired pending marker defeat a fresh leave marker', async () => {
+    const kv = new GatedFenceKV();
+    seed(kv, 'user:u1', householdUser);
+    const env = envWith(kv);
+    const expired = new Date(Date.now() - 31 * 24 * 60 * 60 * 1000).toISOString();
+    const fresh = new Date().toISOString();
+
+    const oldWrite = putItems(env, 'u1', [], [{
+      id: 'shared',
+      deletedAt: expired,
+      purged: true,
+      householdLeave: true,
+    }]);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const freshWrite = putItems(env, 'u1', [], [{
+      id: 'shared',
+      deletedAt: fresh,
+      purged: true,
+      householdLeave: true,
+    }]);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    kv.releaseFence();
+    await Promise.all([oldWrite, freshWrite]);
+
+    const tombstones = JSON.parse(kv.data.get('tombstones:u1')!) as Array<{ id: string; deletedAt: string }>;
+    assert.equal(tombstones.find((t) => t.id === 'shared')?.deletedAt, fresh);
+  });
+
   it('filters leave-suppression markers from a complete household write payload', async () => {
     const kv = new MemoryKV();
     seed(kv, 'user:u1', { ...householdUser, household: 'ABC123' });
@@ -715,6 +929,99 @@ describe('household inventory ownership', () => {
     const tombstones = JSON.parse(kv.data.get('tombstones:hh:ABC123')!) as Array<{ id: string; householdLeave?: boolean }>;
     assert.equal(tombstones.some((t) => t.householdLeave), false);
     assert.equal(tombstones.some((t) => t.id === 'ordinary-delete'), true);
+  });
+
+  it('rolls back a join when teardown begins while membership commits', async () => {
+    class TeardownRacingKV extends MemoryKV {
+      override async put(key: string, value: string) {
+        if (key === 'hhmember:ABC123:u1') this.data.set('hhdeleting:ABC123', '1');
+        return super.put(key, value);
+      }
+    }
+    const kv = new TeardownRacingKV();
+    seed(kv, 'user:u1', householdUser);
+    seed(kv, 'household:ABC123', { code: 'ABC123', createdBy: 'u2' });
+    seed(kv, 'items:u1', [item('personal', '2026-01-01T00:00:00Z')]);
+    const env = envWith(kv);
+    const token = await issueToken('u1', env);
+
+    const res = await joinHousehold(new Request('https://worker.test/household/join', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ code: 'ABC123' }),
+    }), env);
+
+    assert.equal(res.status, 409);
+    assert.equal(kv.data.has('hhmember:ABC123:u1'), false);
+    assert.equal((JSON.parse(kv.data.get('user:u1')!) as User).household, undefined);
+  });
+
+  it('keeps an existing member registered when a join retry races teardown', async () => {
+    class TeardownRacingKV extends MemoryKV {
+      override async put(key: string, value: string) {
+        if (key === 'hhmember:ABC123:u1') this.data.set('hhdeleting:ABC123', '1');
+        return super.put(key, value);
+      }
+    }
+    const kv = new TeardownRacingKV();
+    seed(kv, 'user:u1', { ...householdUser, household: 'ABC123' });
+    seed(kv, 'household:ABC123', { code: 'ABC123', createdBy: 'u2' });
+    seed(kv, 'hhmember:ABC123:u1', '1');
+    const env = envWith(kv);
+    const token = await issueToken('u1', env);
+
+    const res = await joinHousehold(new Request('https://worker.test/household/join', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ code: 'ABC123' }),
+    }), env);
+
+    assert.equal(res.status, 409);
+    assert.equal(kv.data.has('hhmember:ABC123:u1'), true);
+    assert.equal((JSON.parse(kv.data.get('user:u1')!) as User).household, 'ABC123');
+  });
+
+  it('completes join rollback when the user write is rate limited once', async () => {
+    class RateLimitedRollbackKV extends MemoryKV {
+      deletionChecks = 0;
+      userWrites = 0;
+
+      override async get(key: string, type?: string) {
+        if (key === 'hhdeleting:ABC123') {
+          this.deletionChecks += 1;
+          // Initial check, post-copy recheck, post-membership check, then the
+          // move destination check all pass. Teardown begins before the final
+          // post-move rollback check.
+          if (this.deletionChecks === 4) this.data.set('hhdeleting:ABC123', '1');
+        }
+        return super.get(key, type);
+      }
+
+      override async put(key: string, value: string) {
+        if (key === 'user:u1') {
+          this.userWrites += 1;
+          if (this.userWrites === 2) throw new Error('KV PUT failed: 429 Too Many Requests');
+        }
+        return super.put(key, value);
+      }
+    }
+    const kv = new RateLimitedRollbackKV();
+    seed(kv, 'user:u1', householdUser);
+    seed(kv, 'household:ABC123', { code: 'ABC123', createdBy: 'u2' });
+    seed(kv, 'items:u1', [item('personal', '2026-01-01T00:00:00Z')]);
+    const env = envWith(kv);
+    const token = await issueToken('u1', env);
+
+    const res = await joinHousehold(new Request('https://worker.test/household/join', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ code: 'ABC123' }),
+    }), env);
+
+    assert.equal(res.status, 409);
+    assert.equal(kv.userWrites, 3);
+    assert.equal(kv.data.has('hhmember:ABC123:u1'), false);
+    assert.equal((JSON.parse(kv.data.get('user:u1')!) as User).household, undefined);
   });
 
   it('rejects a join while household deletion is active without moving personal items', async () => {

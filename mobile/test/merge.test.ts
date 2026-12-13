@@ -72,6 +72,14 @@ describe('mergeItems', () => {
     assert.deepEqual(merged.tombstones, []);
   });
 
+  it('keeps server leave suppression tombstones even when the response also has the item', () => {
+    const visible = item({ id: 'shared', updatedAt: '2026-01-01T00:00:00.000Z' });
+    const marker = { id: 'shared', deletedAt: '2026-01-02T00:00:00.000Z', purged: true, householdLeave: true };
+    const merged = mergeItems([], [visible], [], [marker]);
+    assert.deepEqual(merged.items, []);
+    assert.equal(merged.tombstones[0]?.householdLeave, true);
+  });
+
   it('keeps leave suppression tombstones while the item is absent remotely', () => {
     const merged = mergeItems([], [], [
       { id: 'shared', deletedAt: '2026-01-02T00:00:00.000Z', purged: true, householdLeave: true },

@@ -193,6 +193,25 @@ describe('deleteAccountData', () => {
     assert.equal(kv.data.has('prefs:u1'), false);
   });
 
+  it('undoes a checkpoint write that lands after account deletion is fenced', async () => {
+    class FencingKV extends MemoryKV {
+      override async put(key: string, value: string) {
+        if (key.startsWith('hhimported:u1:')) this.data.set('userwritefence:u1', '1');
+        return super.put(key, value);
+      }
+    }
+    const kv = new FencingKV();
+    seed(kv, 'items:u1', [{ id: 'milk', updatedAt: '2026-01-01T00:00:00Z' }]);
+    const env = envWith(kv);
+
+    await assert.rejects(
+      () => copyInventory(env, 'u1', 'hh:ABC123', 'u1'),
+      /Account was deleted/,
+    );
+    const checkpointKeys = [...kv.data.keys()].filter((key) => key.startsWith('hhimported:u1:'));
+    assert.deepEqual(checkpointKeys, []);
+  });
+
   it('keeps normal inventory saves available for active accounts', async () => {
     const kv = new MemoryKV();
     seed(kv, 'user:u1', user);

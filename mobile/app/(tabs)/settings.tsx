@@ -202,7 +202,12 @@ export default function SettingsScreen() {
     setBusy(true);
     setStatus('');
     try {
-      if (!(await syncOnOpen())) {
+      const synced = await syncOnOpen();
+      if (sessionRef.current !== sess || getToken() !== token) {
+        setStatus('Sign-in changed — household leave cancelled.');
+        return;
+      }
+      if (!synced) {
         setStatus('Sync failed — household leave cancelled so no local changes are lost.');
         return;
       }
@@ -242,7 +247,12 @@ export default function SettingsScreen() {
     setBusy(true);
     setStatus('');
     try {
-      if (!(await syncOnOpen())) {
+      const synced = await syncOnOpen();
+      if (sessionRef.current !== sess || getToken() !== token) {
+        setStatus('Sign-in changed — household deletion cancelled.');
+        return;
+      }
+      if (!synced) {
         setStatus('Sync failed — household deletion cancelled so no local changes are lost.');
         return;
       }
