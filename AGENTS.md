@@ -67,7 +67,7 @@ cd mobile && EXPO_PUBLIC_API_URL=http://127.0.0.1:8787 npx expo start
 - `expo-notifications` calls are guarded for web in `src/notifications/expiryAlerts.ts`
 - Magic-link emails carry one `/auth/verify?token=` app-handoff link plus a visible passcode. Web `/auth/verify` tries to hand off to the installed native app and must not auto-consume the token; legacy `/?magic=` links still forward through `app/(tabs)/index.tsx`
 - Auth: magic link + deep link `foodie://` / Universal Links. No passkeys (they were PWA-only).
-- Household ownership: joining moves the member's server inventory into `hh:{code}`, and `/items` self-heals older stranded personal inventories. Leaving can copy or not copy; creator-only household deletion copies the final snapshot to every member before deleting the shared namespace. `householdLeave` purge tombstones suppress stale no-copy caches and must never be merged back into a household.
+- Household ownership: joining logically moves the member's server inventory into `hh:{code}`, and `/items` self-heals older stranded personal inventories. Inactive personal keys are retained as late-write backups because KV cannot serialize cross-isolate ownership transitions; immutable `hhimported:{userId}:{code}` version markers stop already-imported backups replaying after tombstone expiry. Leaving can copy or not copy; creator-only household deletion copies the final snapshot to every member before deleting the shared namespace. `householdLeave` purge tombstones suppress stale no-copy caches and must never be merged back into a household.
 - SideStore: see `docs/ios-sidestore-distribution-playbook.md`. IPA builds need the macOS job in `mobile-artifacts.yml` (`macos-26` / Xcode 26.4+ for Expo SDK 57).
 
 ### Deploy reminders

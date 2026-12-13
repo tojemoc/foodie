@@ -64,6 +64,7 @@ describe('deleteAccountData', () => {
     seed(kv, 'prefs:u1', {});
     seed(kv, 'digeststamp:u1', {});
     seed(kv, 'pushsub:u1:abc', {});
+    seed(kv, 'hhimported:u1:ABC123:milk:2026-01-01T00%3A00%3A00Z', '1');
     seed(kv, 'cred:own', { userId: 'u1' });
     seed(kv, 'cred:other', { userId: 'u2' });
     seed(kv, 'challenge:own-id', { userId: 'u1' });
@@ -90,6 +91,7 @@ describe('deleteAccountData', () => {
       'prefs:u1',
       'digeststamp:u1',
       'pushsub:u1:abc',
+      'hhimported:u1:ABC123:milk:2026-01-01T00%3A00%3A00Z',
       'cred:own',
       'challenge:own-id',
       'challenge:own-email',

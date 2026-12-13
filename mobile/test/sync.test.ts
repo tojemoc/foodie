@@ -5,10 +5,14 @@ import * as store from '../src/items/store.ts';
 import * as sync from '../src/items/sync.ts';
 
 const storage = new Map<string, string>();
+let failStorageWrites = false;
 (globalThis as { window?: unknown }).window = {
   localStorage: {
     getItem: (key: string) => storage.get(key) ?? null,
-    setItem: (key: string, value: string) => void storage.set(key, value),
+    setItem: (key: string, value: string) => {
+      if (failStorageWrites) throw new Error('storage unavailable');
+      storage.set(key, value);
+    },
     removeItem: (key: string) => void storage.delete(key),
   },
 };
@@ -64,6 +68,40 @@ describe('inventory sync mutation revisions', () => {
       assert.equal(await upload, false);
     } finally {
       globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('does not treat a sync publication as a local edit during upload', async () => {
+    resetInventory();
+    store.addItem(item('milk'));
+    const originalFetch = globalThis.fetch;
+    let respond: ((response: Response) => void) | undefined;
+    globalThis.fetch = (async () => new Promise<Response>((resolve) => {
+      respond = resolve;
+    })) as typeof fetch;
+    try {
+      const upload = sync.pushToRemote();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      store.setItems([item('milk')]);
+      respond?.(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+      assert.equal(await upload, true);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('rolls back a failed restore after sync-only invalidation', async () => {
+    resetInventory();
+    const deletedAt = new Date().toISOString();
+    store.setTombstones([{ id: 'gone', deletedAt, item: item('gone') }]);
+    store.invalidateInventorySync();
+    failStorageWrites = true;
+    try {
+      await assert.rejects(store.restoreTombstone('gone'));
+      assert.equal(store.getItems().length, 0);
+      assert.equal(store.getTombstones()[0]?.restoredAt, undefined);
+    } finally {
+      failStorageWrites = false;
     }
   });
 

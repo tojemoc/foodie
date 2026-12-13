@@ -23,7 +23,7 @@ import {
   addItem,
   clearAccountStorage,
   getItems,
-  getStorageMutationRevision,
+  getStorageEditRevision,
   invalidateInventorySync,
   makeItem,
   setItems,
@@ -206,7 +206,7 @@ export default function SettingsScreen() {
         setStatus('Sync failed — household leave cancelled so no local changes are lost.');
         return;
       }
-      const mutationBeforeLeave = getStorageMutationRevision();
+      const editBeforeLeave = getStorageEditRevision();
       const res = await leaveHousehold(copy);
       if (sessionRef.current !== sess) return; // session changed mid-call — drop
       if (res.error) {
@@ -216,7 +216,7 @@ export default function SettingsScreen() {
       hhGen.current += 1;
       invalidateInventorySync();
       setHousehold(null);
-      if (!copy && getStorageMutationRevision() === mutationBeforeLeave) {
+      if (!copy && getStorageEditRevision() === editBeforeLeave) {
         setItems([]);
         setTombstones([]);
         await clearAccountStorage(sess.userId).catch(() => {});

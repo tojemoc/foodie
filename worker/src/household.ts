@@ -3,6 +3,7 @@ import { jsonResponse } from './lib/http.js';
 import { verifyToken } from './auth/jwt.js';
 import {
   AccountDeletedError,
+  clearImportedBackupVersions,
   copyInventory,
   deleteHousehold,
   deleteHouseholdMember,
@@ -94,7 +95,7 @@ export async function createHousehold(request: Request, env: Env): Promise<Respo
   user.household = h.code;
   await putUser(env, user);
   // Writes enqueued under the personal namespace before the switch may land
-  // after the first copy — move the remaining personal namespace so none are stranded.
+  // after the first copy — share the retained personal namespace so none are stranded.
   await moveInventory(env, user.id, `hh:${h.code}`, user.id);
   return jsonResponse({ household: { code: h.code, createdBy: h.createdBy, members: [
     { id: user.id, username: user.username, email: user.email },
@@ -135,8 +136,8 @@ export async function joinHousehold(request: Request, env: Env): Promise<Respons
   if (user.household !== code) {
     user.household = code;
     await putUser(env, user);
-    // Drain writes bound to the personal namespace, then move anything
-    // acknowledged pre-switch out of the personal inventory.
+    // Share anything acknowledged pre-switch; the personal copy is retained
+    // because another isolate may already have acknowledged a write to it.
     await moveInventory(env, user.id, `hh:${code}`, user.id);
   }
   return jsonResponse({ household: { code: h.code, createdBy: h.createdBy } }, 200, env);
@@ -198,6 +199,7 @@ export async function leaveHousehold(request: Request, env: Env): Promise<Respon
     if ((await listHouseholdMemberIds(env, code)).length === 0) {
       await deleteHousehold(env, code);
     }
+    if (!copyError && shouldCopy) await clearImportedBackupVersions(env, user.id, code);
     await env.FOODIE_KV.delete(cleanupKey);
   }
   if (copyError) throw copyError;

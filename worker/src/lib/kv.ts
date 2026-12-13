@@ -188,6 +188,7 @@ export async function deleteHousehold(env: Env, code: string): Promise<void> {
   await env.FOODIE_KV.delete(`cards:hh:${code}`);
   await env.FOODIE_KV.delete(`tombstones:hh:${code}`);
   for (const id of await listHouseholdMemberIds(env, code)) {
+    await deleteKeys(env, await listKeyNames(env, `hhimported:${id}:${code}:`));
     await deleteHouseholdMember(env, code, id);
   }
 }
@@ -201,6 +202,68 @@ export async function inventoryOwner(env: Env, userId: string): Promise<string> 
   // lag), while a missing record confirms the household was torn down.
   const h = await getHousehold(env, user.household);
   return h ? `hh:${user.household}` : userId;
+}
+
+const importedBackupPrefix = (userId: string, code: string) =>
+  `hhimported:${userId}:${code}:`;
+
+function importedBackupVersionKey(prefix: string, item: Item): string {
+  return `${prefix}${encodeURIComponent(item.id)}:${encodeURIComponent(item.updatedAt)}`;
+}
+
+function backupCheckpointFor(
+  fromOwner: string,
+  toOwner: string,
+  actorUserId?: string,
+): string | null {
+  if (!actorUserId) return null;
+  const fromHousehold = fromOwner.startsWith('hh:');
+  const toHousehold = toOwner.startsWith('hh:');
+  const personalToHousehold = !fromHousehold && toHousehold && fromOwner === actorUserId;
+  const householdToPersonal = fromHousehold && !toHousehold && toOwner === actorUserId;
+  if (!personalToHousehold && !householdToPersonal) return null;
+  const code = (toHousehold ? toOwner : fromOwner).slice(3);
+  return importedBackupPrefix(actorUserId, code);
+}
+
+function coversImportedVersion(importedAt: string, itemAt: string): boolean {
+  const importedTime = Date.parse(importedAt);
+  const itemTime = Date.parse(itemAt);
+  if (Number.isNaN(importedTime) || Number.isNaN(itemTime)) {
+    return importedAt === itemAt;
+  }
+  return itemTime <= importedTime;
+}
+
+function backupVersionIsImported(
+  versionsById: Map<string, string[]>,
+  item: Item,
+): boolean {
+  return (versionsById.get(item.id) ?? []).some((importedAt) =>
+    coversImportedVersion(importedAt, item.updatedAt),
+  );
+}
+
+async function readImportedBackupVersions(
+  env: Env,
+  checkpointPrefix: string,
+): Promise<Map<string, string[]>> {
+  const versionsById = new Map<string, string[]>();
+  for (const key of await listKeyNames(env, checkpointPrefix)) {
+    const rest = key.slice(checkpointPrefix.length);
+    const separator = rest.indexOf(':');
+    if (separator <= 0) continue;
+    try {
+      const id = decodeURIComponent(rest.slice(0, separator));
+      const updatedAt = decodeURIComponent(rest.slice(separator + 1));
+      const versions = versionsById.get(id) ?? [];
+      versions.push(updatedAt);
+      versionsById.set(id, versions);
+    } catch {
+      // Ignore malformed legacy keys rather than blocking inventory sync.
+    }
+  }
+  return versionsById;
 }
 
 /**
@@ -226,7 +289,16 @@ export async function copyInventory(
     env.FOODIE_KV.get<Tombstone[]>(`tombstones:${fromOwner}`, 'json'),
     env.FOODIE_KV.get<Tombstone[]>(`tombstones:${toOwner}`, 'json'),
   ]);
-  const visibleFromIds = new Set((fromItems ?? []).map((item) => item.id));
+  const checkpointPrefix = backupCheckpointFor(fromOwner, toOwner, actorUserId);
+  const importedVersions = checkpointPrefix
+    ? await readImportedBackupVersions(env, checkpointPrefix)
+    : new Map<string, string[]>();
+  const movingToHousehold = checkpointPrefix !== null && !fromOwner.startsWith('hh:');
+  const restoringPersonal = checkpointPrefix !== null && fromOwner.startsWith('hh:');
+  const sourceItems = movingToHousehold
+    ? (fromItems ?? []).filter((item) => !backupVersionIsImported(importedVersions, item))
+    : (fromItems ?? []);
+  const visibleFromIds = new Set(sourceItems.map((item) => item.id));
   const transferable = (list: Tombstone[] | null) =>
     (list ?? []).filter((t) => {
       if (toOwner.startsWith('hh:') && t.householdLeave) return false;
@@ -237,27 +309,91 @@ export async function copyInventory(
     });
   const tombstones = pruneTombstones(mergeTombstones(transferable(toTomb), transferable(fromTomb)));
   const gone = new Set(tombstones.map((t) => t.id));
-  const items = mergeItemsByVersion(toItems ?? [], fromItems ?? []).filter(
+  const activeSourceIds = new Set(
+    (fromItems ?? []).filter((item) => !gone.has(item.id)).map((item) => item.id),
+  );
+  // A retained personal backup is inactive while household ownership is active.
+  // On the reverse copy, keep genuinely new personal writes but do not let an
+  // already-imported backup version reactivate something absent from the final
+  // household snapshot.
+  const staleBackupVersions = restoringPersonal
+    ? (toItems ?? [])
+        .filter((item) =>
+          backupVersionIsImported(importedVersions, item) && !activeSourceIds.has(item.id),
+        )
+        .map((item) => ({ id: item.id, updatedAt: item.updatedAt }))
+    : [];
+  const destinationActiveIds = new Set(
+    (toItems ?? []).filter((item) => !gone.has(item.id)).map((item) => item.id),
+  );
+  const staleRetainedVersions = movingToHousehold
+    ? (fromItems ?? [])
+        .filter((item) =>
+          backupVersionIsImported(importedVersions, item) && !destinationActiveIds.has(item.id),
+        )
+        .map((item) => ({ id: item.id, updatedAt: item.updatedAt }))
+    : [];
+  const staleBackupIdSet = new Set(staleBackupVersions.map((item) => item.id));
+  const destinationItems = restoringPersonal
+    ? (toItems ?? []).filter((item) => !staleBackupIdSet.has(item.id))
+    : (toItems ?? []);
+  const items = mergeItemsByVersion(destinationItems, sourceItems).filter(
     (c) => !gone.has(c.id),
   );
   // Write through the destination's write queue so the copy serializes with
   // flushInventoryWrites — a queued client write can't overwrite (or be
-  // overwritten by) this copy. Flush re-merges against stored state, which
-  // keeps the union idempotent.
-  await enqueueWrite(toOwner, {
-    env,
-    items,
-    tombstones,
-    mergeTombstonesOnFlush: true,
-    obsoleteHouseholdLeaveIds:
-      fromOwner.startsWith('hh:') && !toOwner.startsWith('hh:')
-        ? [...visibleFromIds]
-        : undefined,
-    actorUserId,
-  });
+  // overwritten by) this copy. Skip only the self-healing direction when the
+  // union is already there; retained backups otherwise make every read write.
+  const unchanged =
+    movingToHousehold &&
+    JSON.stringify(items) === JSON.stringify(toItems ?? []) &&
+    JSON.stringify(tombstones) === JSON.stringify(toTomb ?? []);
+  if (!unchanged) {
+    await enqueueWrite(toOwner, {
+      env,
+      items,
+      tombstones,
+      mergeTombstonesOnFlush: true,
+      obsoleteHouseholdLeaveIds:
+        fromOwner.startsWith('hh:') && !toOwner.startsWith('hh:')
+          ? [...visibleFromIds]
+          : undefined,
+      removeStoredItemVersions: staleBackupVersions.length ? staleBackupVersions : undefined,
+      actorUserId,
+    });
+  }
+  if (movingToHousehold && checkpointPrefix) {
+    // Version keys are immutable and idempotent, so concurrent imports cannot
+    // overwrite each other's progress with a stale read-modify-write object.
+    await Promise.all((fromItems ?? []).map((item) => {
+      if (backupVersionIsImported(importedVersions, item)) return Promise.resolve();
+      return env.FOODIE_KV.put(importedBackupVersionKey(checkpointPrefix, item), '1');
+    }));
+  }
+  if (movingToHousehold && staleRetainedVersions.length) {
+    // Deleting a shared item must eventually age out its inactive backup too;
+    // versioned removal preserves a newer personal write racing this cleanup.
+    await enqueueWrite(fromOwner, {
+      env,
+      items: fromItems ?? [],
+      removeStoredItemVersions: staleRetainedVersions,
+      actorUserId,
+    });
+  }
 }
 
-/** Move inventory by union-copying it first, then deleting the source keys. */
+/** Retire prior membership markers once a copy-back leave has completed. */
+export async function clearImportedBackupVersions(
+  env: Env,
+  userId: string,
+  code: string,
+): Promise<void> {
+  await deleteKeys(env, await listKeyNames(env, importedBackupPrefix(userId, code)));
+}
+
+/** Move inventory logically by union-copying it. The inactive source keys are
+ *  retained as a backup because KV cannot serialize another isolate's already
+ *  acknowledged write with this ownership transition. */
 export async function moveInventory(
   env: Env,
   fromOwner: string,
@@ -283,16 +419,9 @@ export async function moveInventory(
   if (modernItems === null && legacyItems === null && tombstones === null) return;
 
   await copyInventory(env, fromOwner, toOwner, actorUserId);
-  await drainInventoryWrites(fromOwner);
-  await copyInventory(env, fromOwner, toOwner, actorUserId);
-  // The copies above are non-destructive; only removing the source must be
-  // blocked when teardown began while those copies were in flight.
-  if (!(await canMoveIntoDestination())) return;
-  await Promise.all([
-    env.FOODIE_KV.delete(`items:${fromOwner}`),
-    env.FOODIE_KV.delete(`cards:${fromOwner}`),
-    env.FOODIE_KV.delete(`tombstones:${fromOwner}`),
-  ]);
+  // Deleting the source can erase a write another isolate already acknowledged
+  // but this isolate cannot see yet. The inactive personal namespace stays as a
+  // backup; no-copy leave explicitly tombstones and removes those items instead.
 }
 
 /** Tombstone every active item in a namespace so stale device caches cannot re-upload it. */
@@ -403,7 +532,8 @@ export function mergeItemsByVersion(a: Item[], b: Item[]): Item[] {
 
 /**
  * Per-isolate write coalescer — item payloads union because absence is not a
- * delete; tombstones still use the latest writer's exact-vs-merge semantics.
+ * delete. Merge-mode tombstone payloads union so queued deletions survive;
+ * an exact putTombstones write still replaces them when it is the latest patch.
  */
 type PendingWrite = {
   env: Env;
@@ -417,6 +547,7 @@ type PendingWrite = {
    */
   mergeTombstonesOnFlush?: boolean;
   obsoleteHouseholdLeaveIds?: string[];
+  removeStoredItemVersions?: Array<{ id: string; updatedAt: string }>;
   waiters: Array<{ resolve: () => void; reject: (err: unknown) => void }>;
 };
 const pendingWrites = new Map<string, PendingWrite>();
@@ -430,6 +561,7 @@ function enqueueWrite(
     tombstones?: Tombstone[];
     mergeTombstonesOnFlush?: boolean;
     obsoleteHouseholdLeaveIds?: string[];
+    removeStoredItemVersions?: Array<{ id: string; updatedAt: string }>;
     actorUserId?: string;
   },
 ): Promise<void> {
@@ -446,8 +578,9 @@ function enqueueWrite(
           : patch.items;
       }
       if (patch.tombstones !== undefined) {
-        existing.tombstones = patch.tombstones;
-        // Last tombstone writer wins exact-vs-merge semantics.
+        existing.tombstones = patch.mergeTombstonesOnFlush
+          ? mergeTombstones(existing.tombstones ?? [], patch.tombstones)
+          : patch.tombstones;
         existing.mergeTombstonesOnFlush = patch.mergeTombstonesOnFlush;
       }
       if (patch.obsoleteHouseholdLeaveIds) {
@@ -456,6 +589,12 @@ function enqueueWrite(
             ...(existing.obsoleteHouseholdLeaveIds ?? []),
             ...patch.obsoleteHouseholdLeaveIds,
           ]),
+        ];
+      }
+      if (patch.removeStoredItemVersions) {
+        existing.removeStoredItemVersions = [
+          ...(existing.removeStoredItemVersions ?? []),
+          ...patch.removeStoredItemVersions,
         ];
       }
       existing.waiters.push({ resolve, reject });
@@ -467,6 +606,7 @@ function enqueueWrite(
         tombstones: patch.tombstones,
         mergeTombstonesOnFlush: patch.mergeTombstonesOnFlush,
         obsoleteHouseholdLeaveIds: patch.obsoleteHouseholdLeaveIds,
+        removeStoredItemVersions: patch.removeStoredItemVersions,
         waiters: [{ resolve, reject }],
       });
     }
@@ -540,10 +680,8 @@ async function flushInventoryWrites(userId: string): Promise<void> {
             JSON.stringify(toWrite),
           );
         }
-        if (batch.items === undefined && mergedTombstones?.some((t) => t.householdLeave)) {
-          const suppressedIds = new Set(
-            mergedTombstones.filter((t) => t.householdLeave).map((t) => t.id),
-          );
+        if (batch.items === undefined && mergedTombstones?.length) {
+          const suppressedIds = new Set(mergedTombstones.map((t) => t.id));
           const storedItems =
             ((await batch.env.FOODIE_KV.get<Item[]>(`items:${userId}`, 'json')) ??
               (await batch.env.FOODIE_KV.get<Item[]>(`cards:${userId}`, 'json'))) ??
@@ -566,8 +704,13 @@ async function flushInventoryWrites(userId: string): Promise<void> {
             (await batch.env.FOODIE_KV.get<Tombstone[]>(`tombstones:${userId}`, 'json')) ??
             [];
           const gone = new Set(tombstones.map((t) => t.id));
+          const removals = batch.removeStoredItemVersions ?? [];
           const merged = mergeItemsByVersion(stored, batch.items).filter(
-            (c) => !gone.has(c.id),
+            (c) =>
+              !gone.has(c.id) &&
+              !removals.some((removed) =>
+                removed.id === c.id && coversImportedVersion(removed.updatedAt, c.updatedAt),
+              ),
           );
           await batch.env.FOODIE_KV.put(`items:${userId}`, JSON.stringify(merged));
           // Drop legacy key after a successful write so digests/clients converge.
@@ -808,6 +951,7 @@ async function deleteAccountDataInner(env: Env, user: User): Promise<void> {
     `leavecleanup:${userId}`,
   ]);
   await deleteKeys(env, await listKeyNames(env, `pushsub:${userId}:`));
+  await deleteKeys(env, await listKeyNames(env, `hhimported:${userId}:`));
 
   // Passkey credentials are keyed by credential id, so user-owned rows can only
   // be found by inspecting values. Passkeys are legacy/unused; scan cost stays low.
