@@ -1,8 +1,13 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { issueToken } from '../src/auth/jwt.ts';
-import { createHousehold, joinHousehold, leaveHousehold } from '../src/household.ts';
-import { getItems as getItemsEndpoint } from '../src/items.ts';
+import {
+  createHousehold,
+  deleteHouseholdByCreator,
+  joinHousehold,
+  leaveHousehold,
+} from '../src/household.ts';
+import { getItems as getItemsEndpoint, setItems as setItemsEndpoint } from '../src/items.ts';
 import { inventoryOwner, mergeItemsByVersion, putItems } from '../src/lib/kv.ts';
 import type { User } from '../src/types.ts';
 
@@ -195,6 +200,143 @@ describe('household inventory ownership', () => {
     // must lose to the purge tombstone instead of recreating a personal copy.
     await putItems(env, 'u1', [item('shared', '2026-01-02T00:00:00Z')]);
     assert.deepEqual(JSON.parse(kv.data.get('items:u1') ?? '[]'), []);
+  });
+
+
+  it('lets the creator delete a household after copying its final inventory to every member', async () => {
+    const kv = new MemoryKV();
+    const secondUser: User = {
+      id: 'u2',
+      username: 'member',
+      email: 'member@example.com',
+      createdAt: '2026-01-01T00:00:00.000Z',
+    };
+    seed(kv, 'user:u1', { ...householdUser, household: 'ABC123' });
+    seed(kv, 'user:u2', { ...secondUser, household: 'ABC123' });
+    seed(kv, 'household:ABC123', { code: 'ABC123', createdBy: 'u1' });
+    seed(kv, 'hhmember:ABC123:u1', '1');
+    seed(kv, 'hhmember:ABC123:u2', '1');
+    seed(kv, 'items:hh:ABC123', [item('shared', '2026-01-01T00:00:00Z')]);
+    const env = envWith(kv);
+    const token = await issueToken('u1', env);
+
+    const res = await deleteHouseholdByCreator(new Request('https://worker.test/household/delete', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+    }), env);
+
+    assert.equal(res.status, 200);
+    for (const userId of ['u1', 'u2']) {
+      assert.deepEqual(
+        (JSON.parse(kv.data.get(`items:${userId}`)!) as Array<{ id: string }>).map((i) => i.id),
+        ['shared'],
+      );
+      assert.equal((JSON.parse(kv.data.get(`user:${userId}`)!) as User).household, undefined);
+      assert.equal(kv.data.has(`hhmember:ABC123:${userId}`), false);
+    }
+    assert.equal(kv.data.has('household:ABC123'), false);
+    assert.equal(kv.data.has('items:hh:ABC123'), false);
+    assert.equal(kv.data.has('deletehouseholdcleanup:u1'), false);
+  });
+
+
+  it('resumes household deletion from persisted cleanup after membership was detached', async () => {
+    const kv = new MemoryKV();
+    seed(kv, 'user:u1', householdUser);
+    seed(kv, 'deletehouseholdcleanup:u1', {
+      code: 'ABC123',
+      createdBy: 'u1',
+      memberIds: ['u1'],
+    });
+    seed(kv, 'household:ABC123', { code: 'ABC123', createdBy: 'u1' });
+    seed(kv, 'items:hh:ABC123', [item('shared', '2026-01-01T00:00:00Z')]);
+    const env = envWith(kv);
+    const token = await issueToken('u1', env);
+
+    const res = await deleteHouseholdByCreator(new Request('https://worker.test/household/delete', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+    }), env);
+
+    assert.equal(res.status, 200);
+    assert.deepEqual(
+      (JSON.parse(kv.data.get('items:u1')!) as Array<{ id: string }>).map((i) => i.id),
+      ['shared'],
+    );
+    assert.equal(kv.data.has('household:ABC123'), false);
+    assert.equal(kv.data.has('items:hh:ABC123'), false);
+    assert.equal(kv.data.has('deletehouseholdcleanup:u1'), false);
+  });
+  it('rejects household deletion by a non-creator', async () => {
+    const kv = new MemoryKV();
+    seed(kv, 'user:u1', { ...householdUser, household: 'ABC123' });
+    seed(kv, 'household:ABC123', { code: 'ABC123', createdBy: 'u2' });
+    seed(kv, 'hhmember:ABC123:u1', '1');
+    seed(kv, 'items:hh:ABC123', [item('shared', '2026-01-01T00:00:00Z')]);
+    const env = envWith(kv);
+    const token = await issueToken('u1', env);
+
+    const res = await deleteHouseholdByCreator(new Request('https://worker.test/household/delete', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+    }), env);
+
+    assert.equal(res.status, 403);
+    assert.equal(kv.data.has('household:ABC123'), true);
+    assert.equal(kv.data.has('items:hh:ABC123'), true);
+    assert.equal(kv.data.has('items:u1'), false);
+  });
+  it('does not let leave suppression tombstones delete shared items after rejoining', async () => {
+    const kv = new MemoryKV();
+    seed(kv, 'user:u1', { ...householdUser, household: 'ABC123' });
+    seed(kv, 'household:ABC123', { code: 'ABC123', createdBy: 'u2' });
+    seed(kv, 'hhmember:ABC123:u1', '1');
+    seed(kv, 'hhmember:ABC123:u2', '1');
+    seed(kv, 'items:hh:ABC123', [item('shared', '2026-01-01T00:00:00Z')]);
+    const env = envWith(kv);
+    const token = await issueToken('u1', env);
+
+    const leave = await leaveHousehold(new Request('https://worker.test/household/leave', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ copy: false }),
+    }), env);
+    assert.equal(leave.status, 200);
+    assert.equal(kv.data.has('household:ABC123'), true);
+    assert.equal(kv.data.has('items:hh:ABC123'), true);
+
+    const rejoin = await joinHousehold(new Request('https://worker.test/household/join', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ code: 'ABC123' }),
+    }), env);
+    assert.equal(rejoin.status, 200);
+    assert.deepEqual(
+      (JSON.parse(kv.data.get('items:hh:ABC123')!) as Array<{ id: string }>).map((i) => i.id),
+      ['shared'],
+    );
+    assert.equal(kv.data.has('tombstones:u1'), false);
+
+    // Even if an older signed-in device still carries the suppression marker, the
+    // items write boundary must not let it enter the rejoined household.
+    const post = await setItemsEndpoint(new Request('https://worker.test/items', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        items: [item('shared', '2026-01-02T00:00:00Z')],
+        tombstones: [{
+          id: 'shared',
+          deletedAt: '2026-01-02T00:00:00Z',
+          purged: true,
+          householdLeave: true,
+        }],
+      }),
+    }), env, { waitUntil: (promise: Promise<unknown>) => void promise } as never);
+    assert.equal(post.status, 200);
+    assert.deepEqual(
+      (JSON.parse(kv.data.get('items:hh:ABC123')!) as Array<{ id: string }>).map((i) => i.id),
+      ['shared'],
+    );
   });
   it('self-heals an existing member by moving legacy personal inventory before reading items', async () => {
     const kv = new MemoryKV();

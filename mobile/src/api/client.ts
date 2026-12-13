@@ -106,6 +106,9 @@ export const joinHousehold = (code: string) =>
 export const leaveHousehold = (copy = true) =>
   request<{ ok: boolean }>('/household/leave', 'POST', { copy });
 
+export const deleteHousehold = () =>
+  request<{ ok: boolean }>('/household/delete', 'POST');
+
 export const fetchItems = () =>
   request<{ items: Item[]; tombstones: Tombstone[] }>('/items', 'GET');
 

@@ -20,8 +20,12 @@ export function mergeItems(
   localTombstones: Tombstone[],
   remoteTombstones: Tombstone[],
 ): MergeResult {
+  const remoteItemIds = new Set(remoteItems.map((item) => item.id));
   const tombstoneMap = new Map<string, Tombstone>();
   for (const t of [...remoteTombstones, ...localTombstones]) {
+    // A leave-without-copy marker is only valid while that item stays absent.
+    // Rejoining a household where it still exists makes the marker obsolete.
+    if (t.householdLeave && remoteItemIds.has(t.id)) continue;
     const existing = tombstoneMap.get(t.id);
     if (
       !existing ||

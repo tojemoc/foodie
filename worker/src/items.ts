@@ -8,6 +8,7 @@ import {
   mergeTombstones,
   pruneTombstones,
   movePersonalInventoryToHousehold,
+  inventoryOwner,
 } from './lib/kv.js';
 
 export async function getItems(request: Request, env: Env): Promise<Response> {
@@ -37,7 +38,9 @@ export async function setItems(
 
   await movePersonalInventoryToHousehold(env, userId);
   const existing = await kvGetTombstones(env, userId) ?? [];
-  const incoming = body.tombstones ?? [];
+  const owner = await inventoryOwner(env, userId);
+  const incoming = (body.tombstones ?? [])
+    .filter((t) => owner === userId || !t.householdLeave);
   const merged   = mergeTombstones(existing, incoming);
   const pruned   = pruneTombstones(merged);
 

@@ -35,6 +35,8 @@ export interface Tombstone {
   restoredAt?: string;
   /** "Delete forever" — snapshot stripped; outranks snapshot copies on merge. */
   purged?: boolean;
+  /** Leave-without-copy suppression marker; obsolete if the item is visible in a rejoined household. */
+  householdLeave?: boolean;
 }
 
 export interface Session {

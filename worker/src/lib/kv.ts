@@ -221,7 +221,9 @@ export async function copyInventory(
     env.FOODIE_KV.get<Tombstone[]>(`tombstones:${fromOwner}`, 'json'),
     env.FOODIE_KV.get<Tombstone[]>(`tombstones:${toOwner}`, 'json'),
   ]);
-  const tombstones = pruneTombstones(mergeTombstones(toTomb ?? [], fromTomb ?? []));
+  const transferable = (list: Tombstone[] | null) =>
+    (list ?? []).filter((t) => !toOwner.startsWith('hh:') || !t.householdLeave);
+  const tombstones = pruneTombstones(mergeTombstones(transferable(toTomb), transferable(fromTomb)));
   const gone = new Set(tombstones.map((t) => t.id));
   const items = mergeItemsByVersion(toItems ?? [], fromItems ?? []).filter(
     (c) => !gone.has(c.id),
@@ -282,7 +284,12 @@ export async function tombstoneInventoryItems(
 
   const activeIds = new Set(items.map((item) => item.id));
   const now = new Date().toISOString();
-  const purgeMarkers = items.map((item) => ({ id: item.id, deletedAt: now, purged: true }));
+  const purgeMarkers = items.map((item) => ({
+    id: item.id,
+    deletedAt: now,
+    purged: true,
+    householdLeave: true,
+  }));
   const tombstones = pruneTombstones(mergeTombstones(
     storedTombstones.filter((t) => !activeIds.has(t.id)),
     purgeMarkers,

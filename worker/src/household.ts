@@ -189,3 +189,81 @@ export async function leaveHousehold(request: Request, env: Env): Promise<Respon
   if (copyError) throw copyError;
   return jsonResponse({ ok: true }, 200, env);
 }
+
+type HouseholdDeleteCleanup = {
+  code: string;
+  createdBy: string;
+  memberIds: string[];
+};
+
+function uniqueIds(ids: string[]): string[] {
+  return [...new Set(ids.filter(Boolean))];
+}
+
+async function copyHouseholdToMembers(
+  env: Env,
+  code: string,
+  memberIds: string[],
+): Promise<void> {
+  for (const memberId of memberIds) {
+    try {
+      await copyInventory(env, `hh:${code}`, memberId, memberId);
+    } catch (err) {
+      // A deleted account does not need a restorable copy and must not block cleanup.
+      if (!(err instanceof AccountDeletedError)) throw err;
+    }
+  }
+}
+
+/** Creator-only household teardown: every member receives the final inventory snapshot. */
+export async function deleteHouseholdByCreator(request: Request, env: Env): Promise<Response> {
+  const { user, error } = await authedUser(request, env);
+  if (!user) return jsonResponse({ error }, 401, env);
+
+  const cleanupKey = `deletehouseholdcleanup:${user.id}`;
+  const persisted = await env.FOODIE_KV.get<HouseholdDeleteCleanup>(cleanupKey, 'json');
+  const code = persisted?.code ?? user.household;
+  if (!code) return jsonResponse({ ok: true }, 200, env);
+
+  const h = await getHousehold(env, code);
+  const isCreator = h?.createdBy === user.id || persisted?.createdBy === user.id;
+  if (!isCreator) {
+    return jsonResponse({ error: 'Only the household creator can delete the household' }, 403, env);
+  }
+  if (!h && !persisted) return jsonResponse({ ok: true }, 200, env);
+
+  const memberIds = uniqueIds([
+    ...(persisted?.memberIds ?? []),
+    ...(await listHouseholdMemberIds(env, code)),
+    user.id,
+  ]);
+  await env.FOODIE_KV.put(cleanupKey, JSON.stringify({
+    code,
+    createdBy: user.id,
+    memberIds,
+  } satisfies HouseholdDeleteCleanup));
+
+  // Copy before the destructive cutoff, then repeat after draining writes that
+  // were already bound to the shared namespace. Devices keep their local cache,
+  // so a cross-isolate write that misses the final snapshot is re-synced into
+  // that member's personal inventory instead of being lost.
+  await drainInventoryWrites(`hh:${code}`);
+  await copyHouseholdToMembers(env, code, memberIds);
+  await drainInventoryWrites(`hh:${code}`);
+  await copyHouseholdToMembers(env, code, memberIds);
+
+  await deleteHousehold(env, code);
+  for (const memberId of memberIds) {
+    const member = await getUser(env, memberId);
+    if (member?.household === code) {
+      member.household = undefined;
+      try {
+        await putUser(env, member);
+      } catch (err) {
+        if (!(err instanceof AccountDeletedError)) throw err;
+      }
+    }
+  }
+  await env.FOODIE_KV.delete(cleanupKey);
+  return jsonResponse({ ok: true }, 200, env);
+}

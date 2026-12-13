@@ -9,6 +9,7 @@ import { useSession } from '../../src/auth/session';
 import {
   API_BASE,
   createHousehold,
+  deleteHousehold,
   fetchHousehold,
   fetchPrefs,
   getToken,
@@ -63,6 +64,7 @@ export default function SettingsScreen() {
   const [notificationCleanupFailed, setNotificationCleanupFailed] = useState(false);
   const [joinCode, setJoinCode] = useState('');
   const [leaveChooserOpen, setLeaveChooserOpen] = useState(false);
+  const [deleteChooserOpen, setDeleteChooserOpen] = useState(false);
   /** Bumped on every household mutation and refresh — a stale in-flight
    *  /household response is dropped instead of overwriting newer state. */
   const hhGen = useRef(0);
@@ -217,6 +219,37 @@ export default function SettingsScreen() {
       setStatus(copy
         ? 'Left household — shared items were copied to your personal inventory.'
         : 'Left household — shared items were not copied.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function deleteHouseholdNow() {
+    const sess = sessionRef.current;
+    const token = getToken();
+    if (!sess || !token || sessionRef.current !== sess || getToken() !== token) {
+      setStatus('Sign-in changed — household deletion cancelled.');
+      return;
+    }
+    setDeleteChooserOpen(false);
+    setLeaveChooserOpen(false);
+    setBusy(true);
+    setStatus('');
+    try {
+      if (!(await syncOnOpen())) {
+        setStatus('Sync failed — household deletion cancelled so no local changes are lost.');
+        return;
+      }
+      const res = await deleteHousehold();
+      if (sessionRef.current !== sess) return; // session changed mid-call — drop
+      if (res.error) {
+        setStatus(res.error);
+        return;
+      }
+      hhGen.current += 1;
+      setHousehold(null);
+      void syncOnOpen();
+      setStatus('Household deleted — every member received a personal copy of its final inventory.');
     } finally {
       setBusy(false);
     }
@@ -431,7 +464,10 @@ export default function SettingsScreen() {
                 title="Leave household"
                 variant="secondary"
                 loading={busy}
-                onPress={() => setLeaveChooserOpen(true)}
+                onPress={() => {
+                  setDeleteChooserOpen(false);
+                  setLeaveChooserOpen(true);
+                }}
               />
               {leaveChooserOpen && (
                 <View style={styles.choiceBox}>
@@ -453,6 +489,34 @@ export default function SettingsScreen() {
                   />
                   <Button title="Cancel" variant="ghost" onPress={() => setLeaveChooserOpen(false)} />
                 </View>
+              )}
+              {session.userId === household.createdBy && (
+                <>
+                  <Button
+                    title="Delete household"
+                    variant="danger"
+                    loading={busy}
+                    onPress={() => {
+                      setLeaveChooserOpen(false);
+                      setDeleteChooserOpen(true);
+                    }}
+                  />
+                  {deleteChooserOpen && (
+                    <View style={styles.choiceBox}>
+                      <Text style={styles.muted}>
+                        This ends the household for everyone. Every member receives a personal
+                        copy of the final shared inventory before the household is deleted.
+                      </Text>
+                      <Button
+                        title="Copy items to members and delete"
+                        variant="danger"
+                        loading={busy}
+                        onPress={() => void deleteHouseholdNow()}
+                      />
+                      <Button title="Cancel" variant="ghost" onPress={() => setDeleteChooserOpen(false)} />
+                    </View>
+                  )}
+                </>
               )}
             </>
           ) : (
