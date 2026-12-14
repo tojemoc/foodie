@@ -127,8 +127,22 @@ export function shouldCopyKvKey(key) {
   return !['magiclink:', 'magiccode:', 'magicfail:', 'challenge:'].some((prefix) => key.startsWith(prefix));
 }
 
+async function assertMaintenanceMode() {
+  let response;
+  try {
+    response = await fetch('https://foodie-api.tjm.sk/auth/me');
+  } catch {
+    throw new OperationalError('Could not reach foodie-api.tjm.sk; enable maintenance mode before copying KV');
+  }
+  const body = await response.text();
+  if (response.status !== 503 || !body.includes('temporarily unavailable')) {
+    throw new OperationalError('Refusing to copy KV until the live API is in maintenance mode; follow docs/production-cutover.md step 5');
+  }
+}
+
 async function copyKv(yes) {
   if (!yes) throw new OperationalError('copy-kv overwrites matching production keys; rerun with --yes after reviewing the plan');
+  await assertMaintenanceMode();
   console.log('Backing up staging and production KV namespaces...');
   const [stagingBackup, productionBackup] = await Promise.all([backupKv(STAGING_KV), backupKv(PRODUCTION_KV)]);
   console.log(`Staging backup: ${stagingBackup.count} keys -> ${stagingBackup.path}`);
