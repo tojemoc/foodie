@@ -1,7 +1,7 @@
 import * as DocumentPicker from 'expo-document-picker';
 import * as FileSystem from 'expo-file-system/legacy';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, Linking, Platform, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, Platform, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { Button, SectionTitle } from '../../src/components/Button';
 import { SyncBadge } from '../../src/components/SyncBadge';
@@ -45,7 +45,6 @@ import {
   unregisterDailyExpiryDigest,
 } from '../../src/notifications/expiryAlerts';
 import { PRODUCE_CATALOG } from '../../src/produce/catalog';
-import { isAppStoreBuild } from '../../src/distribution';
 import { colors, spacing } from '../../src/theme/colors';
 
 function deviceTimezone(): string {
@@ -694,23 +693,6 @@ export default function SettingsScreen() {
         locally. Date OCR uses on-device text recognition + a multi-format parser — no LLM.
       </Text>
       <Text style={styles.muted}>Inventory items on device: {count}</Text>
-
-      {!isAppStoreBuild && (
-        <>
-          <SectionTitle>SideStore</SectionTitle>
-          <Text style={styles.body}>
-            Unsigned IPAs from GitHub Actions install through SideStore. Add the AltStore
-            source from the project Pages URL after the first mobile release publish.
-          </Text>
-          <Button
-            title="Open Foodie on GitHub"
-            variant="ghost"
-            onPress={() =>
-              void Linking.openURL('https://github.com/tojemoc/foodie').catch(() => {})
-            }
-          />
-        </>
-      )}
     </ScrollView>
   );
 }

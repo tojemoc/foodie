@@ -5,6 +5,9 @@
       "namespace": "android_app",
       "package_name": "sk.tjm.foodie",
       "sha256_cert_fingerprints": [
+        "F2:9F:86:20:A3:88:2C:3C:C3:3B:5C:C2:64:3E:B1:4F:CF:A7:26:0E:E4:AA:8E:62:05:09:44:CE:00:50:EA:E0",
+        "B7:0D:4B:30:E8:8C:BC:5E:70:07:B8:3F:35:F1:36:15:A9:46:81:F3:3C:E4:4E:96:12:E0:9F:21:69:00:D8:0E",
+        "D7:CC:9C:D5:6C:77:39:CC:40:D2:7A:0A:DF:65:1F:19:A0:81:97:93:DB:01:6D:E0:49:62:E1:D1:33:6F:02:5C",
         "5A:C1:31:44:43:EC:83:99:EA:B8:CF:B5:65:0C:21:D9:1B:67:43:BF:F3:C8:15:E5:ED:9E:C8:5E:3C:59:C8:11"
       ]
     }

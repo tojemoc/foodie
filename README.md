@@ -7,14 +7,12 @@
 
 ```
 foodie/
-├── mobile/                  # Expo React Native — web build + SideStore / AltStore
+├── mobile/                  # Expo React Native — web, iOS, Android
 │   ├── app/                 # Expo Router screens
 │   ├── src/                 # API client, sync, OCR, produce DB, product lookup
 │   └── test/
 ├── worker/                  # Cloudflare Worker (shared API)
-├── docs/                    # SideStore playbook + AltStore source meta
-├── scripts/                 # IPA packaging + AltStore source generator
-└── .github/workflows/       # Staging, production, mobile artifacts
+└── .github/workflows/       # Staging, production, store builds
 ```
 
 ---
@@ -35,7 +33,7 @@ Cardex → Foodie. Grocery flows returned: OFF lookup, OCR, placement wizard, pu
 
 ### 4. Native Expo client (current direction)
 
-PWA camera/OCR/iOS install quirks became an infinity loop. The product is being recreated as an **Expo React Native** app installable via **SideStore**, keeping the Worker API + `/items` schema stable. Inspiration from the early React PoC and the Expo layout in `tojemoc/vmp`.
+PWA camera/OCR/iOS install quirks became an infinity loop. The product is being recreated as an **Expo React Native** app distributed through the app stores, keeping the Worker API + `/items` schema stable. Inspiration from the early React PoC and the Expo layout in `tojemoc/vmp`.
 
 ### 5. Expo replaces the PWA
 
@@ -52,9 +50,9 @@ The same Expo app now also ships the web build (Expo Router static export → Cl
 | Produce photos | Bundled offline catalog (bananas etc.) + colour/label matching + quantity heuristics; user corrections stay on device |
 | Sync | Same `/items` LWW + tombstones API as the PWA (`/cards` kept as legacy alias) |
 | Auth | Magic link only — passkeys lived on the old PWA and were not ported |
-| Distribution | Unsigned IPA via GitHub Actions → SideStore |
+| Distribution | App Store / Google Play via EAS build + submit |
 
-See [`mobile/README.md`](mobile/README.md) and [`docs/ios-sidestore-distribution-playbook.md`](docs/ios-sidestore-distribution-playbook.md).
+See [`mobile/README.md`](mobile/README.md).
 
 ---
 
@@ -78,11 +76,10 @@ See [`mobile/README.md`](mobile/README.md) and [`docs/ios-sidestore-distribution
 
 ## Roadmap
 
-- [x] **Expo native client** — SideStore-ready scaffold with OCR / multi-source lookup / offline produce DB
-- [x] Wire GitHub Pages to serve `altstore-source.json` + nightly.link IPA/APK install site after mobile publishes
+- [x] **Expo native client** — OCR / multi-source lookup / offline produce DB
 - [x] **Daily expiry recap** — opt-in email + push/local notifications around 8:00 local for items expiring within 7 days
 - [x] **CSV inventory import** — inventúra-style `jedlo,koľko,miesto,dátum` on PWA + mobile
-- [ ] Optional `@react-native-ml-kit/text-recognition` in the SideStore prebuild
+- [ ] Optional `@react-native-ml-kit/text-recognition` in the native prebuild
 - [ ] Family / shared inventories
 - [ ] Passkey list/revoke on Worker; native passkey if/when practical
 - [ ] Production hardening
@@ -135,8 +132,3 @@ EXPO_PUBLIC_API_URL=http://127.0.0.1:8787 npx expo start --web
 cd mobile
 EXPO_PUBLIC_API_URL=http://127.0.0.1:8787 npx expo start
 ```
-
-## SideStore IPA
-
-Actions → **Mobile artifacts** → run from `main` with your Worker `api_url` and `frontend_host`.  
-Details: [`docs/ios-sidestore-distribution-playbook.md`](docs/ios-sidestore-distribution-playbook.md).

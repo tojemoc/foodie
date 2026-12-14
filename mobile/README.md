@@ -1,8 +1,8 @@
 # Foodie mobile (Expo)
 
-React Native client for SideStore / AltStore distribution. Reuses the existing
+React Native client for the web, App Store, and Google Play builds. Reuses the
 Cloudflare Worker API (`/items`, magic-link auth) so inventory sync stays
-compatible with the PWA schema. (`/cards` remains a legacy alias.)
+compatible across platforms. (`/cards` remains a legacy alias.)
 
 ## Why native
 
@@ -35,24 +35,9 @@ npm run typecheck
 npm test
 ```
 
-## SideStore
+## Native builds
 
-1. Run **Actions → Mobile artifacts → Run workflow** from `main` (or a feature branch with `publish_release=false`).
-2. Download IPA/APK artifacts, or enable publish to create a GitHub Release and deploy the install site to GitHub Pages.
-3. iOS — in SideStore: **Sources → +** and add  
-   `https://<owner>.github.io/foodie/altstore-source.json`
-4. Android — open `https://<owner>.github.io/foodie/` and use **Download Android APK** (GitHub Release asset), or the nightly.link zip / `mobile-android-apk` workflow artifact.
-
-CI encodes the Actions build number into the IPA marketing version
-(`3.0.0` + build `10` → `3.0.10`) so SideStore’s **Update** button appears.
-Build-number-only bumps stay **Open** — see
-`docs/ios-sidestore-distribution-playbook.md`.
-
-Republish the site without rebuilding via **Actions → Publish SideStore Pages**.
-
-Unsigned IPAs are re-signed by SideStore with your personal Apple ID.
-
-Local / CI iOS builds need **Xcode 26.4+** (Swift 6.2+). Expo SDK 57’s
+iOS builds need **Xcode 26.4+** (Swift 6.2+). Expo SDK 57’s
 `expo-modules-jsi` package will fail on Xcode 16.x with a Swift tools
 version mismatch.
 

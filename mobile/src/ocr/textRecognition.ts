@@ -15,7 +15,7 @@ type Recognizer = (uri: string) => Promise<string>;
 
 /**
  * On-device text recognition adapter.
- * Prefers ML Kit when the native module is present (dev / SideStore builds).
+ * Prefers ML Kit when the native module is present in a prebuilt native app.
  * Falls back so the UI can accept pasted label text / manual entry —
  * never calls a cloud LLM for date OCR.
  */
