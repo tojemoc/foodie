@@ -1,0 +1,317 @@
+#!/usr/bin/env node
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const STAGING_KV = 'f14a4873b1144683b90317d75b6a79ab';
+const PRODUCTION_KV = 'c10dfc1b686d4d95a207bc18f5f96573';
+const ZONE_NAME = 'tjm.sk';
+const PAGES_DOMAINS = [
+  ['foodie.tjm.sk', 'foodie-production'],
+  ['foodie-staging.tjm.sk', 'foodie-staging'],
+];
+const WORKER_DOMAINS = [
+  ['foodie-api.tjm.sk', 'foodie-api-production'],
+  ['foodie-api-staging.tjm.sk', 'foodie-api-staging'],
+];
+
+function accountId() {
+  const id = process.env.CLOUDFLARE_ACCOUNT_ID;
+  if (!id) throw new Error('Set CLOUDFLARE_ACCOUNT_ID before running the cutover script');
+  return id;
+}
+
+let cachedApiToken;
+function apiToken() {
+  if (process.env.CLOUDFLARE_API_TOKEN) return process.env.CLOUDFLARE_API_TOKEN;
+  if (cachedApiToken) return cachedApiToken;
+  const output = execFileSync('npx', ['wrangler', 'auth', 'token', '--json'], {
+    cwd: fileURLToPath(new URL('../worker', import.meta.url)),
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  }).trim();
+  const token = JSON.parse(output).token;
+  if (!token) throw new Error('Wrangler did not return an auth token');
+  cachedApiToken = token;
+  return cachedApiToken;
+}
+
+async function cf(method, path, body) {
+  const response = await fetch(`https://api.cloudflare.com/client/v4${path}`, {
+    method,
+    headers: {
+      authorization: `Bearer ${apiToken()}`,
+      ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const text = await response.text();
+  let payload = null;
+  try {
+    payload = text ? JSON.parse(text) : null;
+  } catch {
+    throw new Error(`Cloudflare returned non-JSON ${response.status} for ${method} ${path}`);
+  }
+  if (!response.ok || payload?.success === false) {
+    const detail = payload?.errors?.map((error) => `${error.code}: ${error.message}`).join('; ');
+    throw new Error(`Cloudflare ${method} ${path} failed (${response.status})${detail ? `: ${detail}` : ''}`);
+  }
+  return payload?.result;
+}
+
+async function cfText(path) {
+  const response = await fetch(`https://api.cloudflare.com/client/v4${path}`, {
+    headers: { authorization: `Bearer ${apiToken()}` },
+  });
+  if (!response.ok) throw new Error(`Cloudflare GET ${path} failed (${response.status})`);
+  return response.text();
+}
+
+async function listKvKeys(namespaceId) {
+  const keys = [];
+  let cursor = '';
+  do {
+    const query = cursor ? `?limit=1000&cursor=${encodeURIComponent(cursor)}` : '?limit=1000';
+    const path = `/accounts/${accountId()}/storage/kv/namespaces/${namespaceId}/keys${query}`;
+    const response = await fetch(`https://api.cloudflare.com/client/v4${path}`, {
+      headers: { authorization: `Bearer ${apiToken()}` },
+    });
+    const payload = await response.json();
+    if (!response.ok || payload.success === false) {
+      throw new Error(`Cloudflare KV list failed: ${payload.errors?.map((error) => error.message).join('; ') ?? response.status}`);
+    }
+    keys.push(...payload.result);
+    cursor = payload.result_info?.cursor ?? '';
+    if (!payload.result?.length) break;
+  } while (cursor);
+  return keys;
+}
+
+async function exportKv(namespaceId) {
+  const keys = await listKvKeys(namespaceId);
+  const entries = [];
+  for (let index = 0; index < keys.length; index += 10) {
+    const batch = keys.slice(index, index + 10);
+    entries.push(...await Promise.all(batch.map(async ({ name, expiration, metadata }) => ({
+      key: name,
+      value: await cfText(`/accounts/${accountId()}/storage/kv/namespaces/${namespaceId}/values/${encodeURIComponent(name)}`),
+      ...(expiration ? { expiration } : {}),
+      ...(metadata ? { metadata } : {}),
+    }))));
+  }
+  return { exportedAt: new Date().toISOString(), namespaceId, entries };
+}
+
+function backupPath(namespaceId) {
+  const dir = process.env.KV_BACKUP_DIR ?? join(homedir(), '.cache', 'foodie-kv-backups');
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  return join(dir, `${new Date().toISOString().replaceAll(':', '-')}-${namespaceId}.json`);
+}
+
+async function backupKv(namespaceId) {
+  const backup = await exportKv(namespaceId);
+  const path = backupPath(namespaceId);
+  writeFileSync(path, `${JSON.stringify(backup, null, 2)}\n`, { mode: 0o600 });
+  return { path, count: backup.entries.length, backup };
+}
+
+export function shouldCopyKvKey(key) {
+  return !['magiclink:', 'magiccode:', 'magicfail:', 'challenge:'].some((prefix) => key.startsWith(prefix));
+}
+
+async function copyKv(yes) {
+  if (!yes) throw new Error('copy-kv overwrites matching production keys; rerun with --yes after reviewing the plan');
+  console.log('Backing up staging and production KV namespaces...');
+  const [stagingBackup, productionBackup] = await Promise.all([backupKv(STAGING_KV), backupKv(PRODUCTION_KV)]);
+  console.log(`Staging backup: ${stagingBackup.count} keys -> ${stagingBackup.path}`);
+  console.log(`Production backup: ${productionBackup.count} keys -> ${productionBackup.path}`);
+
+  const now = Math.floor(Date.now() / 1000);
+  const entries = stagingBackup.backup.entries
+    .filter(({ key }) => shouldCopyKvKey(key))
+    .filter(({ expiration }) => !expiration || expiration > now + 10)
+    .map(({ key, value, expiration, metadata }) => ({
+      key,
+      value,
+      ...(expiration ? { expiration } : {}),
+      ...(metadata ? { metadata } : {}),
+    }));
+  const skippedTransient = stagingBackup.backup.entries.length - entries.length;
+
+  let written = 0;
+  const unsuccessful = [];
+  for (let index = 0; index < entries.length; index += 500) {
+    const batch = entries.slice(index, index + 500);
+    const result = await cf('PUT', `/accounts/${accountId()}/storage/kv/namespaces/${PRODUCTION_KV}/bulk`, batch);
+    if (typeof result?.successful_key_count !== 'number') throw new Error('KV bulk write response did not report successful_key_count');
+    written += result.successful_key_count;
+    unsuccessful.push(...(result.unsuccessful_keys ?? []));
+  }
+  if (unsuccessful.length) throw new Error(`KV copy incomplete; retry these keys: ${unsuccessful.join(', ')}`);
+  console.log(`Copied ${written}/${entries.length} staging keys into production KV.${skippedTransient ? ` Skipped ${skippedTransient} transient or expiring keys.` : ''}`);
+}
+
+async function listPagesProjects() {
+  const projects = [];
+  for (let page = 1; ; page += 1) {
+    const result = await cf('GET', `/accounts/${accountId()}/pages/projects?page=${page}&per_page=10`);
+    projects.push(...result);
+    if (result.length < 10) return projects;
+  }
+}
+
+async function createPagesProject(name) {
+  const projects = await listPagesProjects();
+  if (projects.some((project) => project.name === name)) {
+    console.log(`Pages project ${name} already exists`);
+    return;
+  }
+  await cf('POST', `/accounts/${accountId()}/pages/projects`, { name, production_branch: 'main' });
+  console.log(`Created Pages project ${name}`);
+}
+
+async function createResources() {
+  await createPagesProject('foodie-production');
+  await createPagesProject('foodie-staging');
+  console.log('Workers are created by wrangler deploy; run the runbook steps before rebinding domains.');
+}
+
+async function pagesDomains(projectName) {
+  return cf('GET', `/accounts/${accountId()}/pages/projects/${encodeURIComponent(projectName)}/domains`);
+}
+
+let cachedZoneId;
+async function zoneId() {
+  if (cachedZoneId) return cachedZoneId;
+  const zones = await cf('GET', `/zones?name=${encodeURIComponent(ZONE_NAME)}`);
+  const zone = zones.find((candidate) => candidate.name === ZONE_NAME);
+  if (!zone) throw new Error(`Cloudflare zone ${ZONE_NAME} not found`);
+  cachedZoneId = zone.id;
+  return cachedZoneId;
+}
+
+async function ensurePagesDnsRecord(hostname, projectName) {
+  const zone = await zoneId();
+  const target = `${projectName}.pages.dev`;
+  const records = await cf('GET', `/zones/${zone}/dns_records?name=${encodeURIComponent(hostname)}`);
+  const conflicts = records.filter((record) => record.type !== 'CNAME');
+  if (conflicts.length) {
+    throw new Error(`${hostname} has non-CNAME DNS records (${conflicts.map((record) => record.type).join(', ')}); remove or move them manually before cutover`);
+  }
+
+  const body = { type: 'CNAME', name: hostname, content: target, proxied: true, ttl: 1 };
+  const existing = records.find((record) => record.type === 'CNAME');
+  if (!existing) {
+    await cf('POST', `/zones/${zone}/dns_records`, body);
+    console.log(`Created DNS CNAME ${hostname} -> ${target}`);
+  } else if (existing.content !== target || existing.proxied !== true) {
+    await cf('PATCH', `/zones/${zone}/dns_records/${existing.id}`, body);
+    console.log(`Updated DNS CNAME ${hostname} -> ${target}`);
+  } else {
+    console.log(`DNS CNAME ${hostname} already points at ${target}`);
+  }
+}
+
+async function rebindPagesDomain(hostname, targetProject) {
+  const projects = await listPagesProjects();
+  for (const project of projects) {
+    const domains = await pagesDomains(project.name);
+    if (project.name !== targetProject && domains.some((domain) => domain.name === hostname)) {
+      await cf('DELETE', `/accounts/${accountId()}/pages/projects/${encodeURIComponent(project.name)}/domains/${encodeURIComponent(hostname)}`);
+      console.log(`Removed ${hostname} from Pages project ${project.name}`);
+    }
+  }
+  const targetDomains = await pagesDomains(targetProject);
+  if (!targetDomains.some((domain) => domain.name === hostname)) {
+    await cf('POST', `/accounts/${accountId()}/pages/projects/${encodeURIComponent(targetProject)}/domains`, { name: hostname });
+    console.log(`Attached ${hostname} to Pages project ${targetProject}`);
+  } else {
+    console.log(`${hostname} already attached to Pages project ${targetProject}`);
+  }
+  await ensurePagesDnsRecord(hostname, targetProject);
+}
+
+async function assertPagesDnsAccess() {
+  try {
+    const zone = await zoneId();
+    await cf('GET', `/zones/${zone}/dns_records?per_page=1`);
+  } catch (error) {
+    throw new Error(`Pages rebinding requires a CLOUDFLARE_API_TOKEN with Zone DNS Read/Write for ${ZONE_NAME}: ${error.message}`);
+  }
+}
+
+async function rebindWorkerDomain(hostname, service) {
+  const existing = (await cf('GET', `/accounts/${accountId()}/workers/domains?hostname=${encodeURIComponent(hostname)}`))
+    .find((domain) => domain.hostname === hostname);
+  if (existing?.service === service) {
+    console.log(`${hostname} already attached to Worker ${service}`);
+    return;
+  }
+  if (existing) {
+    await cf('DELETE', `/accounts/${accountId()}/workers/domains/${existing.id}`);
+    console.log(`Detached ${hostname} from Worker ${existing.service}`);
+  }
+  await cf('PUT', `/accounts/${accountId()}/workers/domains`, { hostname, service, zone_name: ZONE_NAME });
+  console.log(`Attached ${hostname} to Worker ${service}`);
+}
+
+async function rebindWorkerDomains(yes) {
+  if (!yes) throw new Error('rebind-workers briefly moves live hostnames; rerun with --yes during the cutover window');
+  for (const [hostname, service] of WORKER_DOMAINS) await rebindWorkerDomain(hostname, service);
+}
+
+async function rebindPagesDomains(yes) {
+  if (!yes) throw new Error('rebind-pages briefly moves live hostnames; rerun with --yes during the cutover window');
+  await assertPagesDnsAccess();
+  for (const [hostname, project] of PAGES_DOMAINS) await rebindPagesDomain(hostname, project);
+}
+
+async function rebindDomains(yes) {
+  await rebindWorkerDomains(yes);
+  await rebindPagesDomains(yes);
+}
+
+async function status() {
+  const projects = await listPagesProjects();
+  console.log('Pages projects:');
+  for (const name of ['foodie-production', 'foodie-staging']) {
+    const project = projects.find((candidate) => candidate.name === name);
+    if (!project) {
+      console.log(`  ${name}: missing`);
+      continue;
+    }
+    const domains = await pagesDomains(name);
+    console.log(`  ${name}: ${domains.map((domain) => `${domain.name}${domain.status === 'active' ? '' : ` (${domain.status}${domain.verification_data?.error_message ? `: ${domain.verification_data.error_message}` : ''})`}`).join(', ') || 'no custom domains'}`);
+  }
+  console.log('Worker domains:');
+  for (const [hostname] of WORKER_DOMAINS) {
+    const matches = await cf('GET', `/accounts/${accountId()}/workers/domains?hostname=${encodeURIComponent(hostname)}`);
+    const match = matches.find((domain) => domain.hostname === hostname);
+    console.log(`  ${hostname}: ${match?.service ?? 'unattached'}`);
+  }
+  console.log('KV key counts:');
+  console.log(`  staging: ${(await listKvKeys(STAGING_KV)).length}`);
+  console.log(`  production: ${(await listKvKeys(PRODUCTION_KV)).length}`);
+}
+
+const [command, ...args] = process.argv.slice(2);
+const yes = args.includes('--yes');
+
+if (import.meta.url === `file://${process.argv[1]}`) {
+  try {
+    if (command === 'status') await status();
+    else if (command === 'create') await createResources();
+    else if (command === 'copy-kv') await copyKv(yes);
+    else if (command === 'rebind-pages') await rebindPagesDomains(yes);
+    else if (command === 'rebind-workers') await rebindWorkerDomains(yes);
+    else if (command === 'rebind-domains') await rebindDomains(yes);
+    else {
+      throw new Error('Usage: cloudflare-cutover.mjs status | create | copy-kv --yes | rebind-pages --yes | rebind-workers --yes | rebind-domains --yes');
+    }
+  } catch (error) {
+    console.error(error.message);
+    process.exitCode = 1;
+  }
+}

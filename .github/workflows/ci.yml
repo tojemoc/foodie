@@ -3,6 +3,7 @@ name: CI
 on:
   pull_request:
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -28,13 +29,18 @@ jobs:
         working-directory: worker
         run: npm run type-check
 
+      - name: Test release versioning
+        run: node --test scripts/*.test.mjs
+
       - name: Test worker
         working-directory: worker
         run: npm test
 
       - name: Build worker without deploying
         working-directory: worker
-        run: npx wrangler deploy --dry-run --env staging
+        run: |
+          npx wrangler deploy --dry-run --env staging
+          npx wrangler deploy --dry-run --env production
 
   web:
     name: Web frontend build
@@ -62,6 +68,6 @@ jobs:
 
       - name: Build web app without deploying
         working-directory: mobile
-        run: npx expo export --platform web
+        run: npx expo export --platform web --clear
         env:
-          EXPO_PUBLIC_API_URL: https://foodie-api-staging.tojemoc.workers.dev
+          EXPO_PUBLIC_API_URL: https://foodie-api-staging.tjm.sk

@@ -5,7 +5,8 @@ import { b64url, base64urlDecode, bufferToBase64url } from '../lib/encoding.js';
 const TOKEN_TTL_SECONDS = 60 * 60 * 24 * 30; // 30 days
 
 async function getJwtKey(env: Env): Promise<CryptoKey> {
-  const secret = env.JWT_SECRET || 'changeme-set-JWT_SECRET-in-wrangler';
+  const secret = env.JWT_SECRET;
+  if (!secret) throw new Error('JWT_SECRET is not configured');
   return crypto.subtle.importKey(
     'raw',
     new TextEncoder().encode(secret),

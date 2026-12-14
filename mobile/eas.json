@@ -7,6 +7,7 @@
     "production": {
       "env": {
         "EXPO_PUBLIC_API_URL": "https://foodie-api.tjm.sk",
+        "EXPO_PUBLIC_APP_ENV": "production",
         "EXPO_PUBLIC_POSTHOG_API_KEY": "phc_s7zmto6uAUZRTvK2PzFewiELuMaDYt5RkeFQ9m9sPGqg",
         "EXPO_PUBLIC_POSTHOG_HOST": "https://eu.posthog.com",
         "POSTHOG_CLI_PROJECT_ID": "393700",
@@ -16,7 +17,8 @@
     },
     "staging": {
       "env": {
-        "EXPO_PUBLIC_API_URL": "https://foodie-api-staging.tojemoc.workers.dev",
+        "EXPO_PUBLIC_API_URL": "https://foodie-api-staging.tjm.sk",
+        "EXPO_PUBLIC_APP_ENV": "staging",
         "EXPO_PUBLIC_POSTHOG_API_KEY": "phc_s7zmto6uAUZRTvK2PzFewiELuMaDYt5RkeFQ9m9sPGqg",
         "EXPO_PUBLIC_POSTHOG_HOST": "https://eu.posthog.com",
         "POSTHOG_CLI_PROJECT_ID": "393700",

@@ -1,14 +1,79 @@
 name: Release to Production
 
 on:
-  push:
-    tags:
-      - 'v*'   # triggers on v2.1.0, v2.2.0, etc.
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Semantic version increment for this production release
+        required: true
+        default: patch
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
+
+permissions:
+  contents: read
+
+concurrency:
+  group: production-release
+  cancel-in-progress: false
 
 jobs:
+  test:
+    name: Test everything
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+
+  version:
+    name: Create tag and GitHub release
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+
+      - name: Require release from main
+        run: test "$GITHUB_REF" = "refs/heads/main"
+
+      - name: Calculate production version
+        id: version
+        run: node scripts/release-version.mjs production "${{ inputs.bump }}" >> "$GITHUB_OUTPUT"
+
+      - name: Create GitHub release and tag
+        uses: actions/github-script@v9
+        env:
+          RELEASE_TAG: ${{ steps.version.outputs.tag }}
+        with:
+          script: |
+            const tag = process.env.RELEASE_TAG;
+            await github.rest.repos.createRelease({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              tag_name: tag,
+              name: tag,
+              target_commitish: context.sha,
+              generate_release_notes: true,
+            });
+            core.info(`Created release ${tag}`);
+
   deploy-worker-production:
     runs-on: self-hosted
     name: Deploy Worker (production)
+    needs: version
     steps:
       - uses: useblacksmith/checkout@v1
 
@@ -38,7 +103,9 @@ jobs:
   deploy-frontend-production:
     runs-on: self-hosted
     name: Deploy Frontend (production)
-    needs: deploy-worker-production
+    needs:
+      - version
+      - deploy-worker-production
     steps:
       - uses: useblacksmith/checkout@v1
 
@@ -60,9 +127,12 @@ jobs:
 
       - name: Build web app
         working-directory: mobile
-        run: npx expo export --platform web
+        run: npx expo export --platform web --clear
         env:
           EXPO_PUBLIC_API_URL: https://foodie-api.tjm.sk
+          EXPO_PUBLIC_APP_ENV: production
+          EXPO_PUBLIC_APP_VERSION_LABEL: ${{ needs.version.outputs.version }}
+          APP_BASE_VERSION: ${{ needs.version.outputs.version }}
 
       - name: Deploy to Cloudflare Pages (production)
         uses: cloudflare/wrangler-action@v4
@@ -70,13 +140,13 @@ jobs:
           apiToken:  ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           workingDirectory: worker
-          # Deploys to the production Pages project (separate from production)
           command:   pages deploy ../mobile/dist --project-name=foodie-production --branch=main
-
 
   build-submit-android-production:
     name: Build and submit Android (production)
-    needs: deploy-frontend-production
+    needs:
+      - version
+      - deploy-frontend-production
     permissions:
       contents: read
     uses: ./.github/workflows/store-build-submit.yml
@@ -84,13 +154,17 @@ jobs:
       platform: android
       profile: production
       runner: self-hosted
+      base_version: ${{ needs.version.outputs.version }}
+      version_label: ${{ needs.version.outputs.version }}
     secrets:
       EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
       POSTHOG_CLI_API_KEY: ${{ secrets.POSTHOG_CLI_API_KEY }}
 
   build-submit-ios-production:
     name: Build and submit iOS (production)
-    needs: deploy-frontend-production
+    needs:
+      - version
+      - deploy-frontend-production
     permissions:
       contents: read
     uses: ./.github/workflows/store-build-submit.yml
@@ -99,6 +173,8 @@ jobs:
       profile: production
       # xcode-27 image: iOS 27 SDK required by App Store Connect (ITMS-90725).
       runner: xcode-27
+      base_version: ${{ needs.version.outputs.version }}
+      version_label: ${{ needs.version.outputs.version }}
     secrets:
       EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
       POSTHOG_CLI_API_KEY: ${{ secrets.POSTHOG_CLI_API_KEY }}
