@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
 
 const VERSION_RE = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 
@@ -54,7 +55,7 @@ export function nextProductionVersion(tags, fallbackVersion, bump) {
 }
 
 export function nextStagingVersion(tags, fallbackVersion) {
-  const baseVersion = latestProductionVersion(tags, fallbackVersion);
+  const baseVersion = nextProductionVersion(tags, fallbackVersion, 'patch');
   const escapedBase = baseVersion.replaceAll('.', '\\.');
   const stagingRe = new RegExp(`^v${escapedBase}-staging([1-9]\\d*)$`);
   const buildNumber = tags.reduce((highest, tag) => {
@@ -93,7 +94,7 @@ function usage() {
   throw new Error('Usage: release-version.mjs production <patch|minor|major> | release-version.mjs staging');
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const [command, bump] = process.argv.slice(2);
   const tags = gitTags();
   const fallback = appVersion();

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { filterExpiringSoon, localClock } from '../src/scheduled/expiry-digest.ts';
+import { digestDeliveryEnabled, filterExpiringSoon, localClock } from '../src/scheduled/expiry-digest.ts';
 import type { Item } from '../src/types.ts';
 
 function item(partial: Partial<Item> & { name: string; expiryDate: string }): Item {
@@ -45,5 +45,16 @@ describe('localClock', () => {
     const clock = localClock(new Date('2026-09-28T06:30:00.000Z'), 'Europe/Bratislava');
     assert.equal(clock.hour, 8);
     assert.equal(clock.date, '2026-09-28');
+  });
+});
+
+describe('digestDeliveryEnabled', () => {
+  it('stays enabled by default but stops for staging disablement or maintenance mode', () => {
+    assert.equal(digestDeliveryEnabled({}), true);
+    assert.equal(digestDeliveryEnabled({ DIGEST_ENABLED: 'true' }), true);
+    assert.equal(digestDeliveryEnabled({ DIGEST_ENABLED: 'false' }), false);
+    assert.equal(digestDeliveryEnabled({ DIGEST_ENABLED: '0' }), false);
+    assert.equal(digestDeliveryEnabled({ MAINTENANCE_MODE: 'true' }), false);
+    assert.equal(digestDeliveryEnabled({ DIGEST_ENABLED: 'true', MAINTENANCE_MODE: '1' }), false);
   });
 });

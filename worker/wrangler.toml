@@ -28,6 +28,8 @@ FRONTEND_ORIGIN  = "https://foodie.tjm.sk"
 FRONTEND_RP_ID   = "foodie.tjm.sk"
 EMAIL_FROM       = "foodie@tjm.sk"
 EMAIL_FROM_NAME  = "Foodie Team"
+# Routeless bootstrap must not own digest delivery before the hostname moves.
+DIGEST_ENABLED   = "false"
 
 # Secrets — set via CLI, never commit values:
 #   wrangler secret put JWT_SECRET
@@ -67,6 +69,7 @@ FRONTEND_ORIGIN  = "https://foodie-staging.tjm.sk"
 FRONTEND_RP_ID   = "foodie-staging.tjm.sk"
 EMAIL_FROM       = "foodie@tjm.sk"
 EMAIL_FROM_NAME  = "Foodie Staging"
+DIGEST_ENABLED   = "false"
 
 [env.staging.triggers]
 crons = ["0 * * * *"]
@@ -93,6 +96,7 @@ FRONTEND_ORIGIN  = "https://foodie.tjm.sk"
 FRONTEND_RP_ID   = "foodie.tjm.sk"
 EMAIL_FROM       = "foodie@tjm.sk"
 EMAIL_FROM_NAME  = "Foodie Team"
+DIGEST_ENABLED   = "true"
 
 [env.production.triggers]
 crons = ["0 * * * *"]

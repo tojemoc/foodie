@@ -22,6 +22,16 @@ node scripts/cloudflare-cutover.mjs status
 
 The script uses `CLOUDFLARE_API_TOKEN` when present, otherwise the local `wrangler login` OAuth token. The Wrangler OAuth token is enough for inventory, Pages project creation, and KV copy, but not for Pages DNS rebinding. Before `rebind-pages`, set `CLOUDFLARE_API_TOKEN` to a token with at least account **Cloudflare Pages Edit**, account **Workers KV Storage Edit**, account **Workers Scripts/Routes Edit**, zone **Zone Read**, and zone **DNS Edit** for `tjm.sk`. KV backups are written outside the repository to `~/.cache/foodie-kv-backups` by default; override with `KV_BACKUP_DIR` if needed.
 
+Before starting the cutover, freeze merges to `main` and disable the **Deploy to Staging** GitHub workflow so a push cannot race the temporary Worker/Pages state:
+
+```sh
+gh workflow disable "Deploy to Staging"
+gh run list --workflow "Deploy to Staging" --status in_progress
+gh run list --workflow "Deploy to Staging" --status queued
+```
+
+If either list has a run, cancel it before it reaches its deploy step (`gh run cancel <run-id>`) or wait for it to finish completely (`gh run watch <run-id>`). Do not begin while any staging deployment is active, and keep the workflow disabled until step 10; disabling it does not stop runs that are already queued or in progress.
+
 ## Cutover steps
 
 1. Create the missing Pages project:
@@ -39,7 +49,15 @@ The script uses `CLOUDFLARE_API_TOKEN` when present, otherwise the local `wrangl
 
    Verify `https://foodie-production.pages.dev` before continuing.
 
-3. Move the Pages custom domains. This is the first live-traffic step:
+3. Put the currently live API Worker into production-origin compatibility mode while keeping `foodie-api.tjm.sk` attached to it:
+
+   ```sh
+   (cd worker && npx wrangler deploy --env staging --domain foodie-api.tjm.sk --var FRONTEND_ORIGIN:https://foodie.tjm.sk --var FRONTEND_RP_ID:foodie.tjm.sk --var DIGEST_ENABLED:true)
+   ```
+
+   This does not move API traffic. It lets browser requests from `https://foodie.tjm.sk` succeed as soon as the production Pages domain moves, while the intentional API route remains `https://foodie-api.tjm.sk`. The digest override keeps the currently live service responsible for digests until the write freeze; the staging default of `DIGEST_ENABLED=false` is for the post-cutover staging environment. Do not replace this with a normal staging deploy yet; the extra `--domain` keeps the production API hostname attached.
+
+4. Move the Pages custom domains. This is the first live-traffic step:
 
    ```sh
    node scripts/cloudflare-cutover.mjs rebind-pages --yes
@@ -52,7 +70,7 @@ The script uses `CLOUDFLARE_API_TOKEN` when present, otherwise the local `wrangl
 
    At this point `foodie.tjm.sk` still talks to the old API Worker through `foodie-api.tjm.sk`; that is intentional.
 
-4. Prepare a secrets file outside the repository, for example `~/.foodie-production-secrets.json` with mode `600`:
+5. Prepare a secrets file outside the repository, for example `~/.foodie-production-secrets.json` with mode `600`:
 
    ```json
    {
@@ -65,15 +83,15 @@ The script uses `CLOUDFLARE_API_TOKEN` when present, otherwise the local `wrangl
 
    Cloudflare secrets are per Worker service, so they cannot be copied from `foodie-api-staging`. Use the existing values where required; rotating `JWT_SECRET` invalidates current sessions, and the Worker refuses to issue or verify sessions when it is absent. Use JSON rather than dotenv here so dollar signs in secret values are not expanded.
 
-5. In one low-traffic window, put the currently live API into maintenance mode while keeping `foodie-api.tjm.sk` attached to the staging Worker:
+6. In one low-traffic window, put the currently live API into maintenance mode while keeping `foodie-api.tjm.sk` attached to the staging Worker:
 
    ```sh
-   (cd worker && npx wrangler deploy --env staging --var MAINTENANCE_MODE:1 --domain foodie-api.tjm.sk)
+   (cd worker && npx wrangler deploy --env staging --domain foodie-api.tjm.sk --var MAINTENANCE_MODE:1 --var FRONTEND_ORIGIN:https://foodie.tjm.sk --var FRONTEND_RP_ID:foodie.tjm.sk --var DIGEST_ENABLED:false)
    ```
 
-   The extra `--domain` is required for this one deploy because Wrangler reconciles custom domains with the deploy target list; without it, the staging deploy can detach `foodie-api.tjm.sk` before production is ready. Wait at least 60 seconds for deployment propagation and in-flight requests, then verify `https://foodie-api.tjm.sk/auth/me` returns 503. This is the write freeze that prevents inventory changes being lost between the KV copy and the hostname move. If the cutover is aborted before the hostname moves, restore service without maintenance mode but with the production hostname retained: `(cd worker && npx wrangler deploy --env staging --domain foodie-api.tjm.sk --var FRONTEND_ORIGIN:https://foodie.tjm.sk --var FRONTEND_RP_ID:foodie.tjm.sk)`.
+   The extra `--domain` is required for this one deploy because Wrangler reconciles custom domains with the deploy target list; without it, the staging deploy can detach `foodie-api.tjm.sk` before production is ready. Wait at least 60 seconds for deployment propagation and in-flight requests, then verify `https://foodie-api.tjm.sk/auth/me` returns 503. This is the write freeze that prevents inventory changes being lost between the KV copy and the hostname move. Maintenance mode also prevents scheduled digest delivery during the freeze. If the cutover is aborted before the hostname moves, restore service without maintenance mode but with the production hostname retained: `(cd worker && npx wrangler deploy --env staging --domain foodie-api.tjm.sk --var FRONTEND_ORIGIN:https://foodie.tjm.sk --var FRONTEND_RP_ID:foodie.tjm.sk --var DIGEST_ENABLED:true)`.
 
-6. Copy staging KV into production KV, create the production Worker without moving the API hostname, and immediately move the hostname:
+7. Copy staging KV into production KV, create the production Worker without moving the API hostname, and immediately move the hostname:
 
    ```sh
    node scripts/cloudflare-cutover.mjs copy-kv --yes
@@ -81,17 +99,17 @@ The script uses `CLOUDFLARE_API_TOKEN` when present, otherwise the local `wrangl
    (cd worker && npx wrangler deploy --env production)
    ```
 
-   The top-level Wrangler config intentionally has the production name/bindings but no route, so the first deploy creates `foodie-api-production` with its secrets already attached. The second deploy adds the custom domain. Wrangler will ask whether to move the existing `foodie-api.tjm.sk` custom domain from `foodie-api-staging`; confirm it. In non-interactive CI it moves automatically. The copy first verifies that the live API is returning the maintenance-mode 503. It overlays persistent staging keys onto production and preserves production-only keys; both namespaces are backed up first. It does not delete production keys that are absent from staging. Transient magic-link/passcode, passkey-challenge, and rate-limit keys are deliberately not copied, so a credential minted before the switch cannot be consumed independently through both Workers.
+   The top-level Wrangler config intentionally has the production name/bindings but no route, so the first deploy creates `foodie-api-production` with its secrets already attached. The second deploy adds the custom domain. Wrangler will ask whether to move the existing `foodie-api.tjm.sk` custom domain from `foodie-api-staging`; confirm it. In non-interactive CI it moves automatically. The copy first verifies that the live API is returning the maintenance-mode 503. It overlays persistent staging keys onto production and preserves production-only keys; both namespaces are backed up first. It does not delete production keys that are absent from staging. Transient magic-link/passcode, passkey-challenge, and rate-limit keys are deliberately not copied, so a credential minted before the switch cannot be consumed independently through both Workers. Digest delivery ownership moves without overlap: maintenance disables it on the old Worker before the snapshot, the routeless bootstrap production deploy keeps it disabled, and the final production-domain deploy enables it only when production becomes the owner.
 
    Securely remove the temporary secrets file after the deploys succeed.
 
-7. Deploy the staging Worker normally with its new hostname and staging frontend origin. This removes both the temporary maintenance variable and the temporary production custom-domain target:
+8. Deploy the staging Worker normally with its new hostname and staging frontend origin. This removes both the temporary maintenance variable and the temporary production custom-domain target:
 
    ```sh
    (cd worker && npx wrangler deploy --env staging)
    ```
 
-8. Verify and repair domain bindings if needed:
+9. Verify and repair domain bindings if needed:
 
    ```sh
    node scripts/cloudflare-cutover.mjs status
@@ -105,18 +123,22 @@ The script uses `CLOUDFLARE_API_TOKEN` when present, otherwise the local `wrangl
    - `foodie-api.tjm.sk`: `foodie-api-production`
    - `foodie-api-staging.tjm.sk`: `foodie-api-staging`
 
-9. Exercise the real flows before opening the production release workflow:
+10. Re-enable the staging deployment workflow, then exercise the real flows before opening the production release workflow:
+
+   ```sh
+   gh workflow enable "Deploy to Staging"
+   ```
 
    - production web sign-in magic link and item sync
    - staging web sign-in magic link and item sync
-   - hourly digest configuration still present on both Workers
+   - production hourly digest delivery enabled; staging digest delivery intentionally disabled so migrated users are not emailed or pushed twice
    - Android App Links / credential-sharing file at `https://foodie.tjm.sk/.well-known/assetlinks.json`
    - iOS association file at `https://foodie.tjm.sk/.well-known/apple-app-site-association`
 
 ## Release model after cutover
 
 - Push to `main` deploys staging web/API.
-- Manual **Build and Submit Store Testing** reserves `vMAJOR.MINOR.PATCH-stagingN`, builds against staging, and submits Android internal / iOS TestFlight. iOS keeps numeric `CFBundleShortVersionString`; the full staging label is used in Android/version display, the splash screen, and the persistent banner.
+- Manual **Build and Submit Store Testing** reserves `vMAJOR.MINOR.PATCH-stagingN` for the next unreleased patch base, builds against staging, and submits Android internal / iOS TestFlight. iOS uses that numeric next-patch value as `CFBundleShortVersionString` so uploads remain acceptable after the preceding production release; the full staging label is used in Android/version display, the splash screen, and the persistent banner.
 - Manual **Release to Production** runs CI, creates `vMAJOR.MINOR.PATCH` plus a GitHub release, deploys production web/API, then builds and submits store production binaries. The bump input is `patch` by default; `minor` and `major` reset the lower digits.
 - Until the first clean production tag exists, legacy `development-vX.Y.Z-buildN` tags are treated as the store-version baseline so the new scheme does not regress below already uploaded testing versions.
 

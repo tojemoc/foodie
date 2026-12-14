@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { shouldCopyKvKey } from './cloudflare-cutover.mjs';
+import { hasMinimumTtl, redactDiagnosticPath, shouldCopyKvKey } from './cloudflare-cutover.mjs';
 
 test('copies persistent account and inventory keys', () => {
   for (const key of ['user:u1', 'email:a@example.com', 'prefs:u1', 'items:u1', 'household:ABC', 'pushsub:u1:abc']) {
@@ -12,4 +12,18 @@ test('skips transient authentication credential and rate-limit keys', () => {
   for (const key of ['magiclink:token', 'magiccode:a@example.com:123456', 'magicfail:ip:a%40example.com:1', 'challenge:token']) {
     assert.equal(shouldCopyKvKey(key), false);
   }
+});
+
+test('redacts credential-bearing KV key paths from diagnostics', () => {
+  assert.equal(
+    redactDiagnosticPath('/accounts/a/storage/kv/namespaces/n/values/user%3Aada%40example.com?x=1'),
+    '/accounts/a/storage/kv/namespaces/n/values/[redacted]?x=1',
+  );
+});
+
+test('requires more than sixty seconds of remaining KV TTL', () => {
+  assert.equal(hasMinimumTtl(undefined, 1000), true);
+  assert.equal(hasMinimumTtl(1061, 1000), true);
+  assert.equal(hasMinimumTtl(1060, 1000), false);
+  assert.equal(hasMinimumTtl(1000, 1000), false);
 });

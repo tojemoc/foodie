@@ -16,6 +16,7 @@ import {
 } from './household.js';
 import { getUser }                   from './lib/kv.js';
 import { runExpiryDigest }           from './scheduled/expiry-digest.js';
+import { maintenanceModeEnabled }     from './lib/maintenance.js';
 
 export { MagicLinkGate } from './auth/magic-gate.js';
 
@@ -38,8 +39,7 @@ export default {
     let response: Response;
 
     try {
-      const maintenance = env.MAINTENANCE_MODE?.trim().toLowerCase();
-      if (maintenance === '1' || maintenance === 'true') {
+      if (maintenanceModeEnabled(env)) {
         response = jsonResponse({ error: 'Foodie is temporarily unavailable while storage is migrated.' }, 503, env);
       }
 

@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const STAGING_KV = 'f14a4873b1144683b90317d75b6a79ab';
 const PRODUCTION_KV = 'c10dfc1b686d4d95a207bc18f5f96573';
@@ -18,6 +18,10 @@ const WORKER_DOMAINS = [
 ];
 
 class OperationalError extends Error {}
+
+export function redactDiagnosticPath(path) {
+  return path.replace(/\/values\/[^/?]+/g, '/values/[redacted]');
+}
 
 function accountId() {
   const id = process.env.CLOUDFLARE_ACCOUNT_ID;
@@ -46,6 +50,7 @@ function apiToken() {
 }
 
 async function cf(method, path, body) {
+  const diagnosticPath = redactDiagnosticPath(path);
   const response = await fetch(`https://api.cloudflare.com/client/v4${path}`, {
     method,
     headers: {
@@ -59,20 +64,21 @@ async function cf(method, path, body) {
   try {
     payload = text ? JSON.parse(text) : null;
   } catch {
-    throw new OperationalError(`Cloudflare returned non-JSON ${response.status} for ${method} ${path}`);
+    throw new OperationalError(`Cloudflare returned non-JSON ${response.status} for ${method} ${diagnosticPath}`);
   }
   if (!response.ok || payload?.success === false) {
     const detail = payload?.errors?.map((error) => `${error.code}: ${error.message}`).join('; ');
-    throw new OperationalError(`Cloudflare ${method} ${path} failed (${response.status})${detail ? `: ${detail}` : ''}`);
+    throw new OperationalError(`Cloudflare ${method} ${diagnosticPath} failed (${response.status})${detail ? `: ${detail}` : ''}`);
   }
   return payload?.result;
 }
 
-async function cfText(path) {
-  const response = await fetch(`https://api.cloudflare.com/client/v4${path}`, {
+async function getKvValue(namespaceId, key) {
+  const response = await fetch(`https://api.cloudflare.com/client/v4/accounts/${accountId()}/storage/kv/namespaces/${namespaceId}/values/${encodeURIComponent(key)}`, {
     headers: { authorization: `Bearer ${apiToken()}` },
   });
-  if (!response.ok) throw new OperationalError(`Cloudflare GET ${path} failed (${response.status})`);
+  if (response.status === 404) return null;
+  if (!response.ok) throw new OperationalError(`Cloudflare KV value GET failed (${response.status}) for namespace ${namespaceId}`);
   return response.text();
 }
 
@@ -100,12 +106,17 @@ async function exportKv(namespaceId) {
   const entries = [];
   for (let index = 0; index < keys.length; index += 10) {
     const batch = keys.slice(index, index + 10);
-    entries.push(...await Promise.all(batch.map(async ({ name, expiration, metadata }) => ({
-      key: name,
-      value: await cfText(`/accounts/${accountId()}/storage/kv/namespaces/${namespaceId}/values/${encodeURIComponent(name)}`),
-      ...(expiration ? { expiration } : {}),
-      ...(metadata ? { metadata } : {}),
-    }))));
+    const batchEntries = await Promise.all(batch.map(async ({ name, expiration, metadata }) => {
+      const value = await getKvValue(namespaceId, name);
+      if (value === null) return null;
+      return {
+        key: name,
+        value,
+        ...(expiration ? { expiration } : {}),
+        ...(metadata ? { metadata } : {}),
+      };
+    }));
+    entries.push(...batchEntries.filter((entry) => entry !== null));
   }
   return { exportedAt: new Date().toISOString(), namespaceId, entries };
 }
@@ -127,6 +138,10 @@ export function shouldCopyKvKey(key) {
   return !['magiclink:', 'magiccode:', 'magicfail:', 'challenge:'].some((prefix) => key.startsWith(prefix));
 }
 
+export function hasMinimumTtl(expiration, nowSeconds, minimumSeconds = 60) {
+  return !expiration || expiration > nowSeconds + minimumSeconds;
+}
+
 async function assertMaintenanceMode() {
   let response;
   try {
@@ -136,7 +151,7 @@ async function assertMaintenanceMode() {
   }
   const body = await response.text();
   if (response.status !== 503 || !body.includes('temporarily unavailable')) {
-    throw new OperationalError('Refusing to copy KV until the live API is in maintenance mode; follow docs/production-cutover.md step 5');
+    throw new OperationalError('Refusing to copy KV until the live API is in maintenance mode; follow the maintenance-mode step in docs/production-cutover.md');
   }
 }
 
@@ -148,10 +163,8 @@ async function copyKv(yes) {
   console.log(`Staging backup: ${stagingBackup.count} keys -> ${stagingBackup.path}`);
   console.log(`Production backup: ${productionBackup.count} keys -> ${productionBackup.path}`);
 
-  const now = Math.floor(Date.now() / 1000);
   const entries = stagingBackup.backup.entries
     .filter(({ key }) => shouldCopyKvKey(key))
-    .filter(({ expiration }) => !expiration || expiration > now + 10)
     .map(({ key, value, expiration, metadata }) => ({
       key,
       value,
@@ -161,16 +174,24 @@ async function copyKv(yes) {
   const skippedTransient = stagingBackup.backup.entries.length - entries.length;
 
   let written = 0;
+  let skippedExpiring = 0;
   const unsuccessful = [];
   for (let index = 0; index < entries.length; index += 500) {
-    const batch = entries.slice(index, index + 500);
+    const now = Math.floor(Date.now() / 1000);
+    const batch = entries.slice(index, index + 500).filter(({ expiration }) => {
+      if (hasMinimumTtl(expiration, now)) return true;
+      skippedExpiring++;
+      return false;
+    });
+    if (!batch.length) continue;
     const result = await cf('PUT', `/accounts/${accountId()}/storage/kv/namespaces/${PRODUCTION_KV}/bulk`, batch);
     if (typeof result?.successful_key_count !== 'number') throw new OperationalError('KV bulk write response did not report successful_key_count');
     written += result.successful_key_count;
     unsuccessful.push(...(result.unsuccessful_keys ?? []));
   }
   if (unsuccessful.length) throw new OperationalError(`KV copy incomplete for ${unsuccessful.length} keys; rerun copy-kv after checking the backups`);
-  console.log(`Copied ${written}/${entries.length} staging keys into production KV.${skippedTransient ? ` Skipped ${skippedTransient} transient or expiring keys.` : ''}`);
+  const skipped = skippedTransient + skippedExpiring;
+  console.log(`Copied ${written}/${entries.length} staging keys into production KV.${skipped ? ` Skipped ${skippedTransient} transient auth keys and ${skippedExpiring} keys with less than 60 seconds remaining.` : ''}`);
 }
 
 async function listPagesProjects() {
@@ -319,7 +340,7 @@ async function status() {
 const [command, ...args] = process.argv.slice(2);
 const yes = args.includes('--yes');
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     if (command === 'status') await status();
     else if (command === 'create') await createResources();

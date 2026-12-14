@@ -18,9 +18,9 @@ test('uses legacy development store versions as the pre-release baseline', () =>
   assert.equal(latestProductionVersion(tags, '3.0.0'), '3.0.11');
   assert.equal(nextProductionVersion(tags, '3.0.0', 'patch'), '3.0.12');
   assert.deepEqual(nextStagingVersion(tags, '3.0.0'), {
-    baseVersion: '3.0.11',
+    baseVersion: '3.0.12',
     buildNumber: 1,
-    version: '3.0.11-staging1',
+    version: '3.0.12-staging1',
   });
 });
 
@@ -36,7 +36,7 @@ test('ignores prerelease tags and compares numeric version parts', () => {
   assert.equal(latestProductionVersion(tags, '3.0.0'), '3.10.0');
 });
 
-test('numbers staging builds within the latest production base version', () => {
+test('numbers staging builds within the next patch base version', () => {
   const tags = [
     'v3.0.0',
     'v3.0.0-staging1',
@@ -45,17 +45,17 @@ test('numbers staging builds within the latest production base version', () => {
     'v3.0.1-staging7',
   ];
   assert.deepEqual(nextStagingVersion(tags, '3.0.0'), {
-    baseVersion: '3.0.1',
-    buildNumber: 8,
-    version: '3.0.1-staging8',
+    baseVersion: '3.0.2',
+    buildNumber: 1,
+    version: '3.0.2-staging1',
   });
 });
 
-test('starts staging build numbers at one', () => {
-  assert.deepEqual(nextStagingVersion(['v3.0.0-staging12'], '3.0.0'), {
-    baseVersion: '3.0.0',
+test('continues staging build numbers within the selected base', () => {
+  assert.deepEqual(nextStagingVersion(['v3.0.1-staging12'], '3.0.0'), {
+    baseVersion: '3.0.1',
     buildNumber: 13,
-    version: '3.0.0-staging13',
+    version: '3.0.1-staging13',
   });
 });
 
