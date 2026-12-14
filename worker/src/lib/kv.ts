@@ -221,10 +221,13 @@ export async function inventoryOwner(env: Env, userId: string): Promise<string> 
 function copybackInvalidatesHouseholdLeave(tombstone: Tombstone, user: User | null): boolean {
   if (!tombstone.householdLeave || !user) return false;
   return Object.values(user.householdCopybacks ?? {}).some((copyback) => {
-    const at = typeof copyback === 'string' ? copyback : copyback.at;
     // Legacy rows predate item tracking; treat them as covering every id.
-    const coversId = typeof copyback === 'string' || copyback.itemIds.includes(tombstone.id);
-    return coversId && timestampIsBeforeOrEqual(tombstone.deletedAt, at);
+    if (typeof copyback === 'string') {
+      return timestampIsBeforeOrEqual(tombstone.deletedAt, copyback);
+    }
+    if (!copyback.itemIds.includes(tombstone.id)) return false;
+    const at = copyback.itemAts?.[tombstone.id] ?? copyback.at;
+    return timestampIsBeforeOrEqual(tombstone.deletedAt, at);
   });
 }
 
@@ -662,7 +665,19 @@ export async function tombstoneInventoryItems(
   const inactiveBackupItems = personalItems.filter((item) =>
     backupVersionIsImported(importedVersions, item) && !activeSharedIds.has(item.id),
   );
-  if (!items.length && !storedTombstones.length && !inactiveBackupItems.length) return;
+  const latestCheckpointVersions = new Map<string, string>();
+  for (const [id, versions] of importedVersions) {
+    if (activeSharedIds.has(id)) continue;
+    for (const version of versions) {
+      const existing = latestCheckpointVersions.get(id);
+      if (!existing || compareTimestampInstants(version, existing) > 0) {
+        latestCheckpointVersions.set(id, version);
+      }
+    }
+  }
+  const inactiveCheckpointVersions = [...latestCheckpointVersions]
+    .map(([id, updatedAt]) => ({ id, updatedAt }));
+  if (!items.length && !storedTombstones.length && !inactiveCheckpointVersions.length) return;
 
   const activeIds = new Set(items.map((item) => item.id));
   const now = new Date().toISOString();
@@ -677,7 +692,7 @@ export async function tombstoneInventoryItems(
       householdLeave: true,
       householdCode: checkpoint?.code,
     })),
-    ...inactiveBackupItems.map((item) => ({
+    ...inactiveCheckpointVersions.map((item) => ({
       id: item.id,
       deletedAt: now,
       purged: true,
@@ -738,11 +753,27 @@ function compareTimestampInstants(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
+function ordinaryDeletionPrecedence(candidate: Tombstone, existing: Tombstone): Tombstone | null {
+  if (!!candidate.householdLeave === !!existing.householdLeave) return null;
+  const ordinary = candidate.householdLeave ? existing : candidate;
+  const leave = candidate.householdLeave ? candidate : existing;
+  // Restore metadata is trash state, not a deletion. A delete made after the
+  // ownership transition is explicit user intent and outranks leave suppression;
+  // an older shared delete must not erase the leave marker's version cutoff.
+  if (ordinary.restoredAt) return null;
+  return compareTimestampInstants(ordinary.deletedAt, leave.deletedAt) > 0 ? ordinary : leave;
+}
+
 /** Merge by earliest deletedAt, richer tombstone first (same rule as item POST handlers). */
 export function mergeTombstones(a: Tombstone[], b: Tombstone[]): Tombstone[] {
   const map = new Map<string, Tombstone>();
   for (const t of [...a, ...b]) {
     const ex = map.get(t.id);
+    const ordinaryPrecedence = ex ? ordinaryDeletionPrecedence(t, ex) : null;
+    if (ordinaryPrecedence) {
+      map.set(t.id, ordinaryPrecedence);
+      continue;
+    }
     if (
       !ex ||
       tombstoneScore(t) > tombstoneScore(ex) ||
@@ -818,6 +849,8 @@ type PendingWrite = {
    * onto an item batch.
    */
   mergeTombstonesOnFlush?: boolean;
+  /** True when queued tombstones began as an exact replacement, not a KV merge. */
+  tombstoneBaseIsExact?: boolean;
   obsoleteHouseholdLeaveMarkers?: HouseholdLeaveInvalidation[];
   removeStoredItemVersions?: Array<{ id: string; updatedAt: string }>;
   waiters: Array<{ resolve: () => void; reject: (err: unknown) => void }>;
@@ -861,15 +894,19 @@ function enqueueWrite(
         );
       }
       if (patch.tombstones !== undefined) {
-        existing.tombstones = patch.mergeTombstonesOnFlush
+        if (patch.mergeTombstonesOnFlush) {
           // Keep same-id candidates until flush: copy-back invalidation is
           // known only there, and an obsolete leave marker must not displace
           // a real deletion while the batch is still queued.
-          ? [
+          existing.tombstones = [
             ...pruneTombstones(existing.tombstones ?? []),
             ...pruneTombstones(patch.tombstones),
-          ]
-          : patch.tombstones;
+          ];
+          existing.tombstoneBaseIsExact = existing.tombstoneBaseIsExact ?? false;
+        } else {
+          existing.tombstones = patch.tombstones;
+          existing.tombstoneBaseIsExact = true;
+        }
         existing.mergeTombstonesOnFlush = patch.mergeTombstonesOnFlush;
       }
       if (patch.removeStoredItemVersions) {
@@ -886,6 +923,9 @@ function enqueueWrite(
         items: patch.items,
         tombstones: patch.tombstones,
         mergeTombstonesOnFlush: patch.mergeTombstonesOnFlush,
+        tombstoneBaseIsExact: patch.tombstones === undefined
+          ? undefined
+          : patch.mergeTombstonesOnFlush !== true,
         obsoleteHouseholdLeaveMarkers: patch.obsoleteHouseholdLeaveMarkers,
         removeStoredItemVersions: patch.removeStoredItemVersions,
         waiters: [{ resolve, reject }],
@@ -931,7 +971,7 @@ function isKvWriteRateLimit(err: unknown): boolean {
   return /429|too many requests|rate limit/i.test(message);
 }
 
-async function putInventoryKey(
+export async function putInventoryKey(
   env: Env,
   key: string,
   writeValue: () => Promise<string>,
@@ -955,25 +995,45 @@ async function flushInventoryWrites(userId: string): Promise<void> {
       const batch = pendingWrites.get(userId)!;
       pendingWrites.delete(userId);
       try {
-        for (const actorUserId of batch.actorUserIds) {
-          if (await isAccountWriteFenced(batch.env, actorUserId)) {
-            throw new AccountDeletedError();
+        const assertActorsWritable = async () => {
+          for (const actorUserId of batch.actorUserIds) {
+            if (await isAccountWriteFenced(batch.env, actorUserId)) {
+              throw new AccountDeletedError();
+            }
           }
-        }
-        if (userId.startsWith('hh:')) {
+        };
+        await assertActorsWritable();
+        const assertHouseholdWritable = async () => {
+          if (!userId.startsWith('hh:')) return;
           const code = userId.slice(3);
           // Do not treat a missing household read alone as a cutoff: creation
           // can race a negative KV cache even though the write is legitimate.
           if (await isHouseholdDeletionActive(batch.env, code)) {
             throw new Error('Household is being deleted');
           }
-        }
+        };
+        await assertHouseholdWritable();
+        const readEffectiveTombstones = async () => {
+          const ownerUser = userId.startsWith('hh:') ? null : await getUser(batch.env, userId);
+          const invalidations = batch.obsoleteHouseholdLeaveMarkers ?? [];
+          return pruneTombstones(((
+            await batch.env.FOODIE_KV.get<Tombstone[]>(`tombstones:${userId}`, 'json')
+          ) ?? []).filter((tombstone) =>
+            !isObsoleteHouseholdLeave(tombstone, invalidations) &&
+            !copybackInvalidatesHouseholdLeave(tombstone, ownerUser) &&
+            (!userId.startsWith('hh:') || !tombstone.householdLeave)
+          ));
+        };
         // Merge tombstones first — the merged set gates which merged items persist.
         let mergedTombstones: Tombstone[] | undefined;
         if (batch.tombstones !== undefined) {
           const writeTombstones = async () => {
+            await assertActorsWritable();
+            await assertHouseholdWritable();
             const ownerUser = userId.startsWith('hh:') ? null : await getUser(batch.env, userId);
+            const invalidations = batch.obsoleteHouseholdLeaveMarkers ?? [];
             const notCopybackInvalidated = (tombstone: Tombstone) =>
+              !isObsoleteHouseholdLeave(tombstone, invalidations) &&
               !copybackInvalidatesHouseholdLeave(tombstone, ownerUser);
             let toWrite = batch.tombstones!.filter(notCopybackInvalidated);
             if (userId.startsWith('hh:')) {
@@ -981,17 +1041,11 @@ async function flushInventoryWrites(userId: string): Promise<void> {
               // the merge and then take a real deletion down with it.
               toWrite = toWrite.filter((t) => !t.householdLeave);
             }
-            if (batch.mergeTombstonesOnFlush) {
-              const invalidations = batch.obsoleteHouseholdLeaveMarkers ?? [];
-              const storedRows = ((
-                await batch.env.FOODIE_KV.get<Tombstone[]>(`tombstones:${userId}`, 'json')
-              ) ?? []).filter((t) =>
-                !isObsoleteHouseholdLeave(t, invalidations) &&
-                notCopybackInvalidated(t) &&
-                (!userId.startsWith('hh:') || !t.householdLeave)
-              );
-              const stored = pruneTombstones(storedRows);
-              toWrite = pruneTombstones(mergeTombstones(stored, pruneTombstones(toWrite)));
+            if (batch.mergeTombstonesOnFlush && !batch.tombstoneBaseIsExact) {
+              toWrite = pruneTombstones(mergeTombstones(
+                await readEffectiveTombstones(),
+                pruneTombstones(toWrite),
+              ));
             }
             if (userId.startsWith('hh:')) {
               toWrite = toWrite.filter((t) => !t.householdLeave);
@@ -1006,7 +1060,9 @@ async function flushInventoryWrites(userId: string): Promise<void> {
           (mergedTombstones?.length || batch.removeStoredItemVersions?.length)
         ) {
           const computeRetained = async () => {
-            const coveredByTombstone = tombstoneCoverage(mergedTombstones ?? []);
+            await assertActorsWritable();
+            await assertHouseholdWritable();
+            const coveredByTombstone = tombstoneCoverage(await readEffectiveTombstones());
             const removals = batch.removeStoredItemVersions ?? [];
             const storedItems =
               ((await batch.env.FOODIE_KV.get<Item[]>(`items:${userId}`, 'json')) ??
@@ -1033,15 +1089,13 @@ async function flushInventoryWrites(userId: string): Promise<void> {
           // Server-side reconciliation: a stale POST must not drop items another
           // device added concurrently. Union by id, newer updatedAt wins.
           const writeItems = async () => {
+            await assertActorsWritable();
+            await assertHouseholdWritable();
             const stored =
               ((await batch.env.FOODIE_KV.get<Item[]>(`items:${userId}`, 'json')) ??
                 (await batch.env.FOODIE_KV.get<Item[]>(`cards:${userId}`, 'json'))) ??
               [];
-            const tombstones =
-              mergedTombstones ??
-              (await batch.env.FOODIE_KV.get<Tombstone[]>(`tombstones:${userId}`, 'json')) ??
-              [];
-            const coveredByTombstone = tombstoneCoverage(tombstones);
+            const coveredByTombstone = tombstoneCoverage(await readEffectiveTombstones());
             const removals = batch.removeStoredItemVersions ?? [];
             const merged = mergeItemsByVersion(stored, batch.items!).filter(
               (c) =>
@@ -1246,6 +1300,25 @@ async function isAccountWriteFenced(env: Env, userId: string): Promise<boolean> 
   return fence !== null || deleted?.state === 'deleted';
 }
 
+export async function isAccountDeletionConfirmed(env: Env, userId: string): Promise<boolean> {
+  const deleted = await env.FOODIE_KV.get<{ state?: string }>(`userdeletion:${userId}`, 'json');
+  return deleted?.state === 'deleted';
+}
+
+async function scanDeleteOwnedTeardownMarkers(env: Env, userId: string): Promise<void> {
+  const stateKey = `deletescan:hhdeleting:${userId}`;
+  const state = (await env.FOODIE_KV.get<{ cursor?: string }>(stateKey, 'json')) ?? {};
+  const listed = await env.FOODIE_KV.list({ prefix: 'hhdeleting:', cursor: state.cursor, limit: 100 });
+  for (const { name } of listed.keys) {
+    if ((await env.FOODIE_KV.get(name)) === userId) await env.FOODIE_KV.delete(name);
+  }
+  if (!listed.list_complete) {
+    await env.FOODIE_KV.put(stateKey, JSON.stringify({ cursor: listed.cursor }));
+    throw new AccountDeletionIncomplete();
+  }
+  await env.FOODIE_KV.delete(stateKey);
+}
+
 /**
  * Best-effort erase of every server-side record owned by an account. Shared
  * household inventory is kept while other members remain; a household left
@@ -1267,10 +1340,7 @@ async function deleteAccountDataInner(env: Env, user: User): Promise<void> {
   );
   const membershipKeys = (await listKeyNames(env, 'hhmember:'))
     .filter((key) => key.endsWith(`:${userId}`));
-  const ownedTeardownMarkerKeys: string[] = [];
-  for (const key of await listKeyNames(env, 'hhdeleting:')) {
-    if ((await env.FOODIE_KV.get(key)) === userId) ownedTeardownMarkerKeys.push(key);
-  }
+  await scanDeleteOwnedTeardownMarkers(env, userId);
   const householdCodes = [...new Set([
     ...persistedCodes,
     ...(leaveCleanup?.code ? [leaveCleanup.code] : []),
@@ -1289,10 +1359,6 @@ async function deleteAccountDataInner(env: Env, user: User): Promise<void> {
       `deletehouseholdcleanup:${userId}`,
     ]);
   }
-  if (ownedTeardownMarkerKeys.length) {
-    await deleteKeys(env, ownedTeardownMarkerKeys);
-  }
-
   for (const code of householdCodes) await drainInventoryWrites(`hh:${code}`);
   await drainInventoryWrites(userId);
 

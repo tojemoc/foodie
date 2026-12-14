@@ -20,6 +20,17 @@ function compareTimestampInstants(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
+function ordinaryDeletionPrecedence(candidate: Tombstone, existing: Tombstone): Tombstone | null {
+  if (!!candidate.householdLeave === !!existing.householdLeave) return null;
+  const ordinary = candidate.householdLeave ? existing : candidate;
+  const leave = candidate.householdLeave ? candidate : existing;
+  // Restore metadata is trash state, not a deletion. A delete made after the
+  // ownership transition is explicit user intent and outranks leave suppression;
+  // an older shared delete must not erase the leave marker's version cutoff.
+  if (ordinary.restoredAt) return null;
+  return compareTimestampInstants(ordinary.deletedAt, leave.deletedAt) > 0 ? ordinary : leave;
+}
+
 function coversImportedVersion(importedAt: string, itemAt: string): boolean {
   const importedTime = Date.parse(importedAt);
   const itemTime = Date.parse(itemAt);
@@ -49,6 +60,11 @@ export function mergeItems(
     const isLocal = index >= remoteTombstones.length;
     if (isLocal && t.householdLeave && remoteItemIds.has(t.id)) continue;
     const existing = tombstoneMap.get(t.id);
+    const ordinaryPrecedence = existing ? ordinaryDeletionPrecedence(t, existing) : null;
+    if (ordinaryPrecedence) {
+      tombstoneMap.set(t.id, ordinaryPrecedence);
+      continue;
+    }
     if (
       !existing ||
       tombstoneScore(t) > tombstoneScore(existing) ||

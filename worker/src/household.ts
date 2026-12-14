@@ -12,10 +12,12 @@ import {
   getHousehold,
   getUser,
   householdDeletionKey,
+  isAccountDeletionConfirmed,
   isHouseholdDeletionActive,
   listHouseholdMemberIds,
   moveInventory,
   putHousehold,
+  putInventoryKey,
   putHouseholdMember,
   putUser,
   tombstoneInventoryItems,
@@ -70,19 +72,23 @@ export async function getHouseholdInfo(request: Request, env: Env): Promise<Resp
   if (!user) return jsonResponse({ error }, 401, env);
 
   if (!user.household) {
-    const pendingLeave = await env.FOODIE_KV.get<{ code?: string; copy?: boolean }>(
-      `leavecleanup:${user.id}`,
-      'json',
-    );
+    const [pendingLeave, pendingDelete] = await Promise.all([
+      env.FOODIE_KV.get<{ code?: string; copy?: boolean }>(`leavecleanup:${user.id}`, 'json'),
+      env.FOODIE_KV.get<{ code?: string }>(`deletehouseholdcleanup:${user.id}`, 'json'),
+    ]);
     return jsonResponse({
       household: null,
       pendingLeave: pendingLeave?.code
         ? { code: pendingLeave.code, copy: pendingLeave.copy !== false }
         : null,
+      pendingDelete: pendingDelete?.code ? { code: pendingDelete.code } : null,
     }, 200, env);
   }
 
   const h = await getHousehold(env, user.household);
+  const pendingDelete = h?.createdBy
+    ? null
+    : await env.FOODIE_KV.get<{ code?: string }>(`deletehouseholdcleanup:${user.id}`, 'json');
   const memberIds = await listHouseholdMemberIds(env, user.household);
   const members = (await Promise.all(
     memberIds.map(async (id) => {
@@ -103,6 +109,7 @@ export async function getHouseholdInfo(request: Request, env: Env): Promise<Resp
           ? members
           : [{ id: user.id, username: user.username, email: user.email }],
       },
+      pendingDelete: pendingDelete?.code ? { code: pendingDelete.code } : null,
     },
     200,
     env,
@@ -160,7 +167,10 @@ export async function joinHousehold(request: Request, env: Env): Promise<Respons
   const { user, error } = await authedUser(request, env);
   if (!user) return jsonResponse({ error }, 401, env);
 
-  const body = await request.json<{ code?: string }>().catch(() => null);
+  const body = await request.json<{ code?: unknown }>().catch(() => null);
+  if (body?.code !== undefined && typeof body.code !== 'string') {
+    return jsonResponse({ error: 'code must be a string' }, 400, env);
+  }
   const code = body?.code?.trim().toUpperCase();
   if (!code) return jsonResponse({ error: 'code is required' }, 400, env);
 
@@ -230,7 +240,11 @@ export async function joinHousehold(request: Request, env: Env): Promise<Respons
   return jsonResponse({ household: { code: h.code, createdBy: h.createdBy } }, 200, env);
 }
 
-type HouseholdCopyback = { at: string; itemIds: string[] };
+type HouseholdCopyback = {
+  at: string;
+  itemIds: string[];
+  itemAts?: Record<string, string>;
+};
 
 type LeaveCleanup = {
   code?: string;
@@ -238,27 +252,74 @@ type LeaveCleanup = {
   generation?: string;
   copybackAt?: string;
   copybackItemIds?: string[];
+  copybackItemAts?: Record<string, string>;
 };
+
+function compareCopybackInstants(a: string, b: string): number {
+  const at = Date.parse(a);
+  const bt = Date.parse(b);
+  if (!Number.isNaN(at) && !Number.isNaN(bt)) return at - bt;
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function normalizeHouseholdCopyback(copyback: HouseholdCopyback): HouseholdCopyback {
+  const itemIds = [...new Set(copyback.itemIds)];
+  const itemAts: Record<string, string> = {};
+  let at = copyback.at;
+  for (const id of itemIds) {
+    const itemAt = copyback.itemAts?.[id] ?? copyback.at;
+    itemAts[id] = itemAt;
+    if (compareCopybackInstants(itemAt, at) > 0) at = itemAt;
+  }
+  return { at, itemIds, itemAts };
+}
+
+function mergeHouseholdCopyback(
+  existing: HouseholdCopyback | undefined,
+  incoming: HouseholdCopyback,
+): HouseholdCopyback {
+  if (!existing) return normalizeHouseholdCopyback(incoming);
+  const current = normalizeHouseholdCopyback(existing);
+  const next = normalizeHouseholdCopyback(incoming);
+  const itemAts: Record<string, string> = { ...(current.itemAts ?? {}) };
+  for (const id of next.itemIds) {
+    const incomingAt = next.itemAts?.[id] ?? next.at;
+    const existingAt = itemAts[id];
+    if (!existingAt || compareCopybackInstants(incomingAt, existingAt) >= 0) {
+      itemAts[id] = incomingAt;
+    }
+  }
+  const itemIds = Object.keys(itemAts);
+  const at = itemIds.reduce(
+    (latest, id) => compareCopybackInstants(itemAts[id]!, latest) > 0 ? itemAts[id]! : latest,
+    itemIds.length ? itemAts[itemIds[0]!]! : next.at,
+  );
+  return { at, itemIds, itemAts };
+}
+
+function sameHouseholdCopyback(
+  a: HouseholdCopyback | undefined,
+  b: HouseholdCopyback | undefined,
+): boolean {
+  if (!a || !b) return a === b;
+  const current = normalizeHouseholdCopyback(a);
+  const next = normalizeHouseholdCopyback(b);
+  return current.itemIds.length === next.itemIds.length &&
+    current.itemIds.every((id) =>
+      next.itemIds.includes(id) &&
+      compareCopybackInstants(current.itemAts?.[id] ?? current.at, next.itemAts?.[id] ?? next.at) === 0
+    );
+}
 
 function rememberHouseholdCopyback(user: User, code: string, copyback: HouseholdCopyback): void {
   const existing = user.householdCopybacks?.[code];
-  const existingAt = typeof existing === 'string' ? existing : existing?.at;
-  const existingTime = existingAt ? Date.parse(existingAt) : Number.NaN;
-  if (
-    typeof existing === 'string' ||
-    !existingAt ||
-    Number.isNaN(existingTime) ||
-    Date.parse(copyback.at) >= existingTime
-  ) {
-    const existingIds = typeof existing === 'object' ? existing.itemIds : [];
-    user.householdCopybacks = {
-      ...(user.householdCopybacks ?? {}),
-      [code]: {
-        at: copyback.at,
-        itemIds: [...new Set([...existingIds, ...copyback.itemIds])],
-      },
-    };
-  }
+  const existingCopyback = typeof existing === 'string'
+    ? { at: existing, itemIds: [] }
+    : existing;
+  user.householdCopybacks = {
+    ...(user.householdCopybacks ?? {}),
+    [code]: mergeHouseholdCopyback(existingCopyback, copyback),
+  };
 }
 
 async function persistHouseholdCopyback(
@@ -297,7 +358,10 @@ export async function leaveHousehold(request: Request, env: Env): Promise<Respon
   const { user, error } = await authedUser(request, env);
   if (!user) return jsonResponse({ error }, 401, env);
 
-  const body = await request.json<{ copy?: boolean; code?: string }>().catch(() => null);
+  const body = await request.json<{ copy?: boolean; code?: unknown }>().catch(() => null);
+  if (body?.code !== undefined && typeof body.code !== 'string') {
+    return jsonResponse({ error: 'code must be a string' }, 400, env);
+  }
   const cleanupKey = `leavecleanup:${user.id}`;
   const persisted = await env.FOODIE_KV.get<LeaveCleanup>(cleanupKey, 'json');
   const expectedCode = user.household ?? persisted?.code;
@@ -305,7 +369,7 @@ export async function leaveHousehold(request: Request, env: Env): Promise<Respon
   if (confirmedCode && expectedCode && confirmedCode !== expectedCode) {
     return jsonResponse({ error: 'Household changed — refresh and confirm again' }, 409, env);
   }
-  const shouldCopy = (user.household ? body?.copy : persisted?.copy ?? body?.copy) !== false;
+  const shouldCopy = (persisted?.copy ?? body?.copy) !== false;
   if (!user.household && !persisted?.code) return jsonResponse({ ok: true }, 200, env);
 
   const code = expectedCode;
@@ -313,8 +377,15 @@ export async function leaveHousehold(request: Request, env: Env): Promise<Respon
   const generation = user.household === code
     ? user.householdGeneration ?? LEGACY_HOUSEHOLD_GENERATION
     : persisted?.generation ?? LEGACY_HOUSEHOLD_GENERATION;
-  let copyback = persisted?.copybackAt
-    ? { at: persisted.copybackAt, itemIds: persisted.copybackItemIds ?? [] }
+  let copyback: HouseholdCopyback | undefined = persisted?.copybackAt
+    ? {
+      at: persisted.copybackAt,
+      itemIds: persisted.copybackItemIds ?? [],
+      itemAts: persisted.copybackItemAts,
+    }
+    : undefined;
+  let journaledCopyback: HouseholdCopyback | undefined = copyback
+    ? { at: copyback.at, itemIds: [...copyback.itemIds], itemAts: copyback.itemAts }
     : undefined;
   const transferOptions = { householdGeneration: generation };
   const h = await getHousehold(env, code);
@@ -334,13 +405,17 @@ export async function leaveHousehold(request: Request, env: Env): Promise<Respon
     // Persist the retry target and transfer choice before the membership cutoff.
     // If the final transfer fails, a later leave retry can find the retained
     // household even though user.household has already been cleared.
-    await env.FOODIE_KV.put(cleanupKey, JSON.stringify({
+    await putInventoryKey(env, cleanupKey, async () => JSON.stringify({
       code,
       copy: shouldCopy,
       generation,
       copybackAt: copyback?.at,
       copybackItemIds: copyback?.itemIds,
+      copybackItemAts: copyback?.itemAts,
     } satisfies LeaveCleanup));
+    journaledCopyback = copyback
+      ? { at: copyback.at, itemIds: [...copyback.itemIds], itemAts: copyback.itemAts }
+      : undefined;
     await deleteHouseholdMember(env, code, user.id);
     user.household = undefined;
     user.householdGeneration = undefined;
@@ -374,17 +449,19 @@ export async function leaveHousehold(request: Request, env: Env): Promise<Respon
   // Only a confirmed deletion fence may skip the personal transfer and still
   // remove an empty household. Ordinary transfer failures keep the household and
   // cleanup key as retry state rather than destroying shared inventory.
-  const deletionCopyBlocked = copyError instanceof AccountDeletedError;
+  const deletionCopyBlocked = copyError instanceof AccountDeletedError &&
+    await isAccountDeletionConfirmed(env, user.id);
   if (!copyError || deletionCopyBlocked) {
-    if (!copyError && copyback) {
-      // Journal the final copied IDs before shared inventory becomes
-      // unrecoverable; the user-record update can still be retried later.
-      await env.FOODIE_KV.put(cleanupKey, JSON.stringify({
+    if (!copyError && copyback && !sameHouseholdCopyback(copyback, journaledCopyback)) {
+      // Journal newly copied IDs before shared inventory becomes unrecoverable.
+      // Unchanged copy-backs reuse the first write, avoiding KV's per-key write limit.
+      await putInventoryKey(env, cleanupKey, async () => JSON.stringify({
         code,
         copy: shouldCopy,
         generation,
         copybackAt: copyback.at,
         copybackItemIds: copyback.itemIds,
+        copybackItemAts: copyback.itemAts,
       } satisfies LeaveCleanup));
     }
     if ((await listHouseholdMemberIds(env, code)).length === 0) {
@@ -405,24 +482,12 @@ export async function leaveHousehold(request: Request, env: Env): Promise<Respon
 type HouseholdDeleteCleanup = {
   code: string;
   createdBy: string;
+  householdCreatedAt?: string;
   memberIds: string[];
   memberGenerations?: Record<string, string>;
   membersCaptured?: boolean;
   memberCopybacks?: Record<string, HouseholdCopyback>;
 };
-
-function mergeHouseholdCopyback(
-  existing: HouseholdCopyback | undefined,
-  incoming: HouseholdCopyback,
-): HouseholdCopyback {
-  if (!existing) return { at: incoming.at, itemIds: [...new Set(incoming.itemIds)] };
-  const existingTime = Date.parse(existing.at);
-  const incomingTime = Date.parse(incoming.at);
-  const at = !Number.isNaN(existingTime) && !Number.isNaN(incomingTime)
-    ? (incomingTime >= existingTime ? incoming.at : existing.at)
-    : (incoming.at >= existing.at ? incoming.at : existing.at);
-  return { at, itemIds: [...new Set([...existing.itemIds, ...incoming.itemIds])] };
-}
 
 function uniqueIds(ids: string[]): string[] {
   return [...new Set(ids.filter(Boolean))];
@@ -442,8 +507,11 @@ async function copyHouseholdToMembers(
       });
       if (copybackAt) copybacks.set(memberId, copybackAt);
     } catch (err) {
-      // A deleted account does not need a restorable copy and must not block cleanup.
-      if (!(err instanceof AccountDeletedError)) throw err;
+      // A confirmed deletion does not need a restorable copy. A transient
+      // deletion fence can be rolled back, so keep teardown pending for retry.
+      if (!(err instanceof AccountDeletedError) || !(await isAccountDeletionConfirmed(env, memberId))) {
+        throw err;
+      }
     }
   }
   return copybacks;
@@ -454,7 +522,10 @@ export async function deleteHouseholdByCreator(request: Request, env: Env): Prom
   const { user, error } = await authedUser(request, env);
   if (!user) return jsonResponse({ error }, 401, env);
 
-  const body = await request.json<{ code?: string }>().catch(() => null);
+  const body = await request.json<{ code?: unknown }>().catch(() => null);
+  if (body?.code !== undefined && typeof body.code !== 'string') {
+    return jsonResponse({ error: 'code must be a string' }, 400, env);
+  }
   const confirmedCode = body?.code?.trim().toUpperCase();
   const cleanupKey = `deletehouseholdcleanup:${user.id}`;
   const persisted = await env.FOODIE_KV.get<HouseholdDeleteCleanup>(cleanupKey, 'json');
@@ -466,11 +537,18 @@ export async function deleteHouseholdByCreator(request: Request, env: Env): Prom
   if (!code) return jsonResponse({ ok: true }, 200, env);
 
   const h = await getHousehold(env, code);
-  const isCreator = h?.createdBy === user.id || persisted?.createdBy === user.id;
+  // A cleanup journal is valid only for the household instance that started it.
+  // Codes can be reused after deletion, so a live record with a different
+  // creation stamp makes the old journal stale rather than authoritative.
+  const recovery = !h || (
+    persisted?.createdBy === h.createdBy &&
+    (!persisted.householdCreatedAt || !h.createdAt || persisted.householdCreatedAt === h.createdAt)
+  ) ? persisted : undefined;
+  const isCreator = h?.createdBy === user.id || recovery?.createdBy === user.id;
   if (!isCreator) {
     return jsonResponse({ error: 'Only the household creator can delete the household' }, 403, env);
   }
-  if (!h && !persisted) return jsonResponse({ ok: true }, 200, env);
+  if (!h && !recovery) return jsonResponse({ ok: true }, 200, env);
 
   // Mark teardown before capturing members. The marker value is the recovery
   // owner, so account deletion can remove the fence even if the member scan or
@@ -478,9 +556,9 @@ export async function deleteHouseholdByCreator(request: Request, env: Env): Prom
   await env.FOODIE_KV.put(householdDeletionKey(code), user.id);
 
   let memberIds: string[];
-  const memberGenerations = { ...(persisted?.memberGenerations ?? {}) };
-  if (persisted?.membersCaptured) {
-    memberIds = uniqueIds(persisted.memberIds);
+  const memberGenerations = { ...(recovery?.memberGenerations ?? {}) };
+  if (recovery?.membersCaptured) {
+    memberIds = uniqueIds(recovery.memberIds);
   } else {
     const candidates = uniqueIds([
       ...(await listHouseholdMemberIds(env, code)),
@@ -498,10 +576,11 @@ export async function deleteHouseholdByCreator(request: Request, env: Env): Prom
     await env.FOODIE_KV.put(cleanupKey, JSON.stringify({
       code,
       createdBy: user.id,
+      householdCreatedAt: h?.createdAt ?? recovery?.householdCreatedAt,
       memberIds,
       memberGenerations,
       membersCaptured: true,
-      memberCopybacks: persisted?.memberCopybacks,
+      memberCopybacks: recovery?.memberCopybacks,
     } satisfies HouseholdDeleteCleanup));
   }
 
@@ -513,7 +592,7 @@ export async function deleteHouseholdByCreator(request: Request, env: Env): Prom
   // so a cross-isolate write that misses the final snapshot is re-synced into
   // that member's personal inventory instead of being lost.
   const copybacks = new Map<string, HouseholdCopyback>(
-    Object.entries(persisted?.memberCopybacks ?? {}),
+    Object.entries(recovery?.memberCopybacks ?? {}),
   );
   await drainInventoryWrites(`hh:${code}`);
   for (const [memberId, copyback] of await copyHouseholdToMembers(env, code, memberIds, memberGenerations)) {
@@ -523,9 +602,10 @@ export async function deleteHouseholdByCreator(request: Request, env: Env): Prom
   for (const [memberId, copyback] of await copyHouseholdToMembers(env, code, memberIds, memberGenerations)) {
     copybacks.set(memberId, mergeHouseholdCopyback(copybacks.get(memberId), copyback));
   }
-  await env.FOODIE_KV.put(cleanupKey, JSON.stringify({
+  await putInventoryKey(env, cleanupKey, async () => JSON.stringify({
     code,
     createdBy: user.id,
+    householdCreatedAt: h?.createdAt ?? recovery?.householdCreatedAt,
     memberIds,
     memberGenerations,
     membersCaptured: true,
@@ -551,7 +631,9 @@ export async function deleteHouseholdByCreator(request: Request, env: Env): Prom
       try {
         await putUser(env, member);
       } catch (err) {
-        if (!(err instanceof AccountDeletedError)) throw err;
+        if (!(err instanceof AccountDeletedError) || !(await isAccountDeletionConfirmed(env, memberId))) {
+          throw err;
+        }
       }
     }
   }

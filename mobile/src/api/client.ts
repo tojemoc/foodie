@@ -99,10 +99,15 @@ export interface PendingHouseholdLeave {
   copy: boolean;
 }
 
+export interface PendingHouseholdDelete {
+  code: string;
+}
+
 export const fetchHousehold = () =>
   request<{
     household: HouseholdInfo | null;
     pendingLeave?: PendingHouseholdLeave | null;
+    pendingDelete?: PendingHouseholdDelete | null;
   }>('/household', 'GET');
 
 export const createHousehold = () =>

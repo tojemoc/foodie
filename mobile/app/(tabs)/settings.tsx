@@ -17,6 +17,7 @@ import {
   leaveHousehold,
   updatePrefs,
   type HouseholdInfo,
+  type PendingHouseholdDelete,
   type PendingHouseholdLeave,
 } from '../../src/api/client';
 import { syncOnOpen, pushToRemote } from '../../src/items/sync';
@@ -65,6 +66,7 @@ export default function SettingsScreen() {
   const [status, setStatus] = useState('');
   const [household, setHousehold] = useState<HouseholdInfo | null>(null);
   const [pendingLeave, setPendingLeave] = useState<PendingHouseholdLeave | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<PendingHouseholdDelete | null>(null);
   const [notificationCleanupFailed, setNotificationCleanupFailed] = useState(false);
   const [joinCode, setJoinCode] = useState('');
   const [leaveChooserOpen, setLeaveChooserOpen] = useState(false);
@@ -91,6 +93,7 @@ export default function SettingsScreen() {
       setEmailOn(false);
       setHousehold(null);
       setPendingLeave(null);
+      setPendingDelete(null);
       return;
     }
     const prefs = await fetchPrefs();
@@ -100,6 +103,7 @@ export default function SettingsScreen() {
     if (!hh.error && gen === hhGen.current) {
       setHousehold(hh.household ?? null);
       setPendingLeave(hh.pendingLeave ?? null);
+      setPendingDelete(hh.pendingDelete ?? null);
     }
   }, [session]);
 
@@ -210,6 +214,8 @@ export default function SettingsScreen() {
       setStatus('Household changed — refresh and confirm again.');
       return;
     }
+    const retryingPendingLeave = !household && pendingLeave?.code === code;
+    const effectiveCopy = retryingPendingLeave ? pendingLeave.copy : copy;
     setLeaveChooserOpen(false);
     setBusy(true);
     setStatus('');
@@ -224,23 +230,24 @@ export default function SettingsScreen() {
         return;
       }
       const editBeforeLeave = getStorageEditRevision();
-      const res = await leaveHousehold(copy, code ?? undefined);
+      const res = await leaveHousehold(effectiveCopy, code);
       if (sessionRef.current !== sess) return; // session changed mid-call — drop
       if (res.error) {
         setStatus(res.error);
+        await refresh().catch(() => {});
         return;
       }
       hhGen.current += 1;
       invalidateInventorySync();
       setHousehold(null);
       setPendingLeave(null);
-      if (!copy && getStorageEditRevision() === editBeforeLeave) {
+      if (!effectiveCopy && !retryingPendingLeave && getStorageEditRevision() === editBeforeLeave) {
         setItems([]);
         setTombstones([]);
         await clearAccountStorage(sess.userId).catch(() => {});
       }
       void syncOnOpen();
-      setStatus(copy
+      setStatus(effectiveCopy
         ? 'Left household — shared items were copied to your personal inventory.'
         : 'Left household — shared items were not copied.');
     } finally {
@@ -277,11 +284,13 @@ export default function SettingsScreen() {
       if (sessionRef.current !== sess) return; // session changed mid-call — drop
       if (res.error) {
         setStatus(res.error);
+        await refresh().catch(() => {});
         return;
       }
       hhGen.current += 1;
       invalidateInventorySync();
       setHousehold(null);
+      setPendingDelete(null);
       void syncOnOpen();
       setStatus('Household deleted — every member received a personal copy of its final inventory.');
     } finally {
@@ -489,7 +498,19 @@ export default function SettingsScreen() {
             Members share one inventory. Joining moves your server items into the
             shared list; when leaving, choose whether to copy shared items back.
           </Text>
-          {household ? (
+          {pendingDelete && (!household || !household.createdBy) ? (
+            <>
+              <Text style={styles.body}>
+                Deleting household {pendingDelete.code} did not finish on the server.
+              </Text>
+              <Button
+                title="Retry household deletion"
+                variant="danger"
+                loading={busy}
+                onPress={() => void deleteHouseholdNow(pendingDelete.code)}
+              />
+            </>
+          ) : household ? (
             <>
               <Text style={styles.body}>
                 Code {household.code} · {household.members.map((m) => m.username).join(', ')}

@@ -83,7 +83,7 @@ describe('mergeItems', () => {
   it('uses household-leave version cutoffs without hiding newer personal writes', () => {
     const marker = {
       id: 'shared',
-      deletedAt: '2026-01-02T00:00:00.000Z',
+      deletedAt: '2026-01-03T00:00:00.000Z',
       purged: true,
       householdLeave: true,
       householdCode: 'ABC123',
@@ -98,12 +98,51 @@ describe('mergeItems', () => {
     assert.deepEqual(stale.items, []);
 
     const newer = mergeItems(
-      [item({ id: 'shared', updatedAt: '2026-01-03T00:00:00.000Z' })],
+      [item({ id: 'shared', updatedAt: '2026-01-02T12:00:00.000Z' })],
       [],
       [marker],
       [],
     );
     assert.deepEqual(newer.items.map((i) => i.id), ['shared']);
+  });
+
+  it('prefers an ordinary deletion over a leave marker for the same item', () => {
+    const leaveMarker = {
+      id: 'shared',
+      deletedAt: '2026-01-02T00:00:00.000Z',
+      purged: true,
+      householdLeave: true,
+      itemUpdatedAt: '2026-01-01T00:00:00.000Z',
+    };
+    const merged = mergeItems(
+      [item({ id: 'shared', updatedAt: '2026-01-02T00:00:00.000Z' })],
+      [],
+      [{ id: 'shared', deletedAt: '2026-01-03T00:00:00.000Z' }],
+      [leaveMarker],
+    );
+    assert.deepEqual(merged.items, []);
+    assert.equal(merged.tombstones[0]?.householdLeave, undefined);
+  });
+
+  it('keeps the leave cutoff when an older purged deletion has the same score', () => {
+    const leaveMarker = {
+      id: 'shared',
+      deletedAt: '2026-01-03T00:00:00.000Z',
+      purged: true,
+      householdLeave: true,
+      itemUpdatedAt: '2026-01-02T00:00:00.000Z',
+    };
+    const merged = mergeItems(
+      [item({ id: 'shared', updatedAt: '2026-01-04T00:00:00.000Z' })],
+      [],
+      [],
+      [
+        leaveMarker,
+        { id: 'shared', deletedAt: '2026-01-01T00:00:00.000Z', purged: true },
+      ],
+    );
+    assert.deepEqual(merged.items.map((i) => i.id), ['shared']);
+    assert.equal(merged.tombstones[0]?.householdLeave, true);
   });
 
   it('keeps a concurrent personal edit while suppressing stale shared items', () => {

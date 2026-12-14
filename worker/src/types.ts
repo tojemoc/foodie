@@ -10,7 +10,11 @@ export interface User {
   /** Unique generation for the current household membership. */
   householdGeneration?: string;
   /** Household code → successful copy-back metadata; legacy values are bare timestamps. */
-  householdCopybacks?: Record<string, string | { at: string; itemIds: string[] }>;
+  householdCopybacks?: Record<string, string | {
+    at: string;
+    itemIds: string[];
+    itemAts?: Record<string, string>;
+  }>;
 }
 
 /** Shared inventory group (`household:{code}`) — members read/write one items list.
