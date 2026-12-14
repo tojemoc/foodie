@@ -85,10 +85,11 @@ export async function getHouseholdInfo(request: Request, env: Env): Promise<Resp
     }, 200, env);
   }
 
-  const h = await getHousehold(env, user.household);
-  const pendingDelete = h?.createdBy
-    ? null
-    : await env.FOODIE_KV.get<{ code?: string }>(`deletehouseholdcleanup:${user.id}`, 'json');
+  const [h, pendingLeave, pendingDelete] = await Promise.all([
+    getHousehold(env, user.household),
+    env.FOODIE_KV.get<{ code?: string; copy?: boolean }>(`leavecleanup:${user.id}`, 'json'),
+    env.FOODIE_KV.get<{ code?: string }>(`deletehouseholdcleanup:${user.id}`, 'json'),
+  ]);
   const memberIds = await listHouseholdMemberIds(env, user.household);
   const members = (await Promise.all(
     memberIds.map(async (id) => {
@@ -109,6 +110,9 @@ export async function getHouseholdInfo(request: Request, env: Env): Promise<Resp
           ? members
           : [{ id: user.id, username: user.username, email: user.email }],
       },
+      pendingLeave: pendingLeave?.code === user.household
+        ? { code: pendingLeave.code, copy: pendingLeave.copy !== false }
+        : null,
       pendingDelete: pendingDelete?.code ? { code: pendingDelete.code } : null,
     },
     200,
@@ -370,10 +374,10 @@ export async function leaveHousehold(request: Request, env: Env): Promise<Respon
     return jsonResponse({ error: 'Household changed — refresh and confirm again' }, 409, env);
   }
   const shouldCopy = (persisted?.copy ?? body?.copy) !== false;
-  if (!user.household && !persisted?.code) return jsonResponse({ ok: true }, 200, env);
+  if (!user.household && !persisted?.code) return jsonResponse({ ok: true, copy: shouldCopy }, 200, env);
 
   const code = expectedCode;
-  if (!code) return jsonResponse({ ok: true }, 200, env);
+  if (!code) return jsonResponse({ ok: true, copy: shouldCopy }, 200, env);
   const generation = user.household === code
     ? user.householdGeneration ?? LEGACY_HOUSEHOLD_GENERATION
     : persisted?.generation ?? LEGACY_HOUSEHOLD_GENERATION;
@@ -428,7 +432,7 @@ export async function leaveHousehold(request: Request, env: Env): Promise<Respon
     }
     await clearImportedBackupVersions(env, user.id, code, generation);
     await env.FOODIE_KV.delete(cleanupKey);
-    return jsonResponse({ ok: true }, 200, env);
+    return jsonResponse({ ok: true, copy: shouldCopy }, 200, env);
   }
 
   // Saves bound to hh before the cutoff may still be queued — drain and repeat
@@ -476,7 +480,7 @@ export async function leaveHousehold(request: Request, env: Env): Promise<Respon
     }
   }
   if (copyError) throw copyError;
-  return jsonResponse({ ok: true }, 200, env);
+  return jsonResponse({ ok: true, copy: shouldCopy }, 200, env);
 }
 
 type HouseholdDeleteCleanup = {
@@ -556,9 +560,23 @@ export async function deleteHouseholdByCreator(request: Request, env: Env): Prom
   await env.FOODIE_KV.put(householdDeletionKey(code), user.id);
 
   let memberIds: string[];
+  let copyRecipientIds: string[];
   const memberGenerations = { ...(recovery?.memberGenerations ?? {}) };
   if (recovery?.membersCaptured) {
     memberIds = uniqueIds(recovery.memberIds);
+    copyRecipientIds = [];
+    const liveMemberIds = new Set(await listHouseholdMemberIds(env, code));
+    // A retry can happen after a captured member finished leaving. Require a
+    // live membership key and use the current generation for rejoined members;
+    // departed members are excluded without losing their journaled copy-backs.
+    for (const memberId of memberIds) {
+      if (!liveMemberIds.has(memberId)) continue;
+      const member = memberId === user.id ? user : await getUser(env, memberId);
+      if (member?.household !== code) continue;
+      const generation = member.householdGeneration ?? LEGACY_HOUSEHOLD_GENERATION;
+      memberGenerations[memberId] = generation;
+      copyRecipientIds.push(memberId);
+    }
   } else {
     const candidates = uniqueIds([
       ...(await listHouseholdMemberIds(env, code)),
@@ -573,6 +591,7 @@ export async function deleteHouseholdByCreator(request: Request, env: Env): Prom
       memberIds.push(memberId);
       memberGenerations[memberId] = member.householdGeneration ?? LEGACY_HOUSEHOLD_GENERATION;
     }
+    copyRecipientIds = memberIds;
     await env.FOODIE_KV.put(cleanupKey, JSON.stringify({
       code,
       createdBy: user.id,
@@ -595,11 +614,11 @@ export async function deleteHouseholdByCreator(request: Request, env: Env): Prom
     Object.entries(recovery?.memberCopybacks ?? {}),
   );
   await drainInventoryWrites(`hh:${code}`);
-  for (const [memberId, copyback] of await copyHouseholdToMembers(env, code, memberIds, memberGenerations)) {
+  for (const [memberId, copyback] of await copyHouseholdToMembers(env, code, copyRecipientIds, memberGenerations)) {
     copybacks.set(memberId, mergeHouseholdCopyback(copybacks.get(memberId), copyback));
   }
   await drainInventoryWrites(`hh:${code}`);
-  for (const [memberId, copyback] of await copyHouseholdToMembers(env, code, memberIds, memberGenerations)) {
+  for (const [memberId, copyback] of await copyHouseholdToMembers(env, code, copyRecipientIds, memberGenerations)) {
     copybacks.set(memberId, mergeHouseholdCopyback(copybacks.get(memberId), copyback));
   }
   await putInventoryKey(env, cleanupKey, async () => JSON.stringify({

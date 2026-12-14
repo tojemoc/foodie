@@ -199,6 +199,30 @@ describe('deleteAccountData', () => {
 
 
 
+  it('does not rerun a completed teardown scan on later deletion retries', async () => {
+    class CountingKV extends MemoryKV {
+      teardownLists = 0;
+      override async list(options: { prefix: string; cursor?: string; limit?: number }) {
+        if (options.prefix === 'hhdeleting:') this.teardownLists += 1;
+        return super.list(options);
+      }
+    }
+    const kv = new CountingKV();
+    seed(kv, 'user:u1', user);
+    seed(kv, 'email:jakub@example.com', 'u1');
+    for (let i = 0; i < 101; i++) seed(kv, `hhdeleting:H${i}`, i === 0 ? 'u1' : 'u2');
+    for (let i = 0; i < 101; i++) seed(kv, `cred:c${i}`, { userId: 'u2' });
+
+    await assert.rejects(deleteAccountData(envWith(kv), user), /incomplete/i);
+    await assert.rejects(deleteAccountData(envWith(kv), user), /incomplete/i);
+    await deleteAccountData(envWith(kv), user);
+
+    assert.equal(kv.teardownLists, 2);
+    assert.equal(kv.data.has('deletescan:hhdeleting:u1'), false);
+    assert.equal(kv.data.has('hhdeleting:H0'), false);
+    assert.equal(kv.data.has('hhdeleting:H1'), true);
+  });
+
   it('resumes bounded credential scans across deletion retries', async () => {
     const kv = new MemoryKV();
     seed(kv, 'user:u1', user);

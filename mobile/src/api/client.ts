@@ -117,7 +117,7 @@ export const joinHousehold = (code: string) =>
   request<{ household: { code: string; createdBy: string } }>('/household/join', 'POST', { code });
 
 export const leaveHousehold = (copy = true, code?: string) =>
-  request<{ ok: boolean }>('/household/leave', 'POST', { copy, code });
+  request<{ ok: boolean; copy?: boolean }>('/household/leave', 'POST', { copy, code });
 
 export const deleteHousehold = (code?: string) =>
   request<{ ok: boolean }>('/household/delete', 'POST', { code });

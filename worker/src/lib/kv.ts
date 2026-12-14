@@ -753,39 +753,48 @@ function compareTimestampInstants(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
-function ordinaryDeletionPrecedence(candidate: Tombstone, existing: Tombstone): Tombstone | null {
-  if (!!candidate.householdLeave === !!existing.householdLeave) return null;
-  const ordinary = candidate.householdLeave ? existing : candidate;
-  const leave = candidate.householdLeave ? candidate : existing;
-  // Restore metadata is trash state, not a deletion. A delete made after the
-  // ownership transition is explicit user intent and outranks leave suppression;
-  // an older shared delete must not erase the leave marker's version cutoff.
-  if (ordinary.restoredAt) return null;
-  return compareTimestampInstants(ordinary.deletedAt, leave.deletedAt) > 0 ? ordinary : leave;
+function preferTombstone(candidate: Tombstone, existing: Tombstone): boolean {
+  return tombstoneScore(candidate) > tombstoneScore(existing) ||
+    (tombstoneScore(candidate) === tombstoneScore(existing) &&
+      compareTimestampInstants(candidate.deletedAt, existing.deletedAt) *
+        (candidate.householdLeave && existing.householdLeave ? 1 : -1) > 0);
 }
 
-/** Merge by earliest deletedAt, richer tombstone first (same rule as item POST handlers). */
+/** Merge same-id tombstones; restore markers and leave cutoffs expire independently. */
 export function mergeTombstones(a: Tombstone[], b: Tombstone[]): Tombstone[] {
-  const map = new Map<string, Tombstone>();
-  for (const t of [...a, ...b]) {
-    const ex = map.get(t.id);
-    const ordinaryPrecedence = ex ? ordinaryDeletionPrecedence(t, ex) : null;
-    if (ordinaryPrecedence) {
-      map.set(t.id, ordinaryPrecedence);
-      continue;
+  const byId = new Map<string, Tombstone[]>();
+  for (const tombstone of [...a, ...b]) {
+    const group = byId.get(tombstone.id) ?? [];
+    group.push(tombstone);
+    byId.set(tombstone.id, group);
+  }
+  const merged: Tombstone[] = [];
+  for (const group of byId.values()) {
+    let ordinary: Tombstone | undefined;
+    let leave: Tombstone | undefined;
+    for (const tombstone of group) {
+      if (tombstone.householdLeave) {
+        if (!leave || preferTombstone(tombstone, leave)) leave = tombstone;
+      } else if (!ordinary || preferTombstone(tombstone, ordinary)) {
+        ordinary = tombstone;
+      }
     }
-    if (
-      !ex ||
-      tombstoneScore(t) > tombstoneScore(ex) ||
-      (tombstoneScore(t) === tombstoneScore(ex) && (
-        compareTimestampInstants(t.deletedAt, ex.deletedAt) *
-          (t.householdLeave && ex.householdLeave ? 1 : -1) > 0
-      ))
-    ) {
-      map.set(t.id, t);
+    if (ordinary && leave) {
+      // A restore uses a fresh item id, so its old id stays dead for the
+      // ordinary tombstone's whole lifetime. Keep the leave cutoff beside it;
+      // after the ordinary tombstone expires it still suppresses stale versions.
+      if (ordinary.restoredAt) {
+        merged.push(ordinary, leave);
+      } else {
+        merged.push(
+          compareTimestampInstants(ordinary.deletedAt, leave.deletedAt) > 0 ? ordinary : leave,
+        );
+      }
+    } else if (ordinary ?? leave) {
+      merged.push((ordinary ?? leave)!);
     }
   }
-  return Array.from(map.values());
+  return merged;
 }
 
 export function pruneTombstones(tombstones: Tombstone[]): Tombstone[] {
@@ -1062,7 +1071,9 @@ async function flushInventoryWrites(userId: string): Promise<void> {
           const computeRetained = async () => {
             await assertActorsWritable();
             await assertHouseholdWritable();
-            const coveredByTombstone = tombstoneCoverage(await readEffectiveTombstones());
+            const coveredByTombstone = tombstoneCoverage(
+              mergedTombstones ?? await readEffectiveTombstones(),
+            );
             const removals = batch.removeStoredItemVersions ?? [];
             const storedItems =
               ((await batch.env.FOODIE_KV.get<Item[]>(`items:${userId}`, 'json')) ??
@@ -1095,7 +1106,9 @@ async function flushInventoryWrites(userId: string): Promise<void> {
               ((await batch.env.FOODIE_KV.get<Item[]>(`items:${userId}`, 'json')) ??
                 (await batch.env.FOODIE_KV.get<Item[]>(`cards:${userId}`, 'json'))) ??
               [];
-            const coveredByTombstone = tombstoneCoverage(await readEffectiveTombstones());
+            const coveredByTombstone = tombstoneCoverage(
+              mergedTombstones ?? await readEffectiveTombstones(),
+            );
             const removals = batch.removeStoredItemVersions ?? [];
             const merged = mergeItemsByVersion(stored, batch.items!).filter(
               (c) =>
@@ -1307,7 +1320,8 @@ export async function isAccountDeletionConfirmed(env: Env, userId: string): Prom
 
 async function scanDeleteOwnedTeardownMarkers(env: Env, userId: string): Promise<void> {
   const stateKey = `deletescan:hhdeleting:${userId}`;
-  const state = (await env.FOODIE_KV.get<{ cursor?: string }>(stateKey, 'json')) ?? {};
+  const state = (await env.FOODIE_KV.get<{ cursor?: string; done?: boolean }>(stateKey, 'json')) ?? {};
+  if (state.done) return;
   const listed = await env.FOODIE_KV.list({ prefix: 'hhdeleting:', cursor: state.cursor, limit: 100 });
   for (const { name } of listed.keys) {
     if ((await env.FOODIE_KV.get(name)) === userId) await env.FOODIE_KV.delete(name);
@@ -1316,7 +1330,7 @@ async function scanDeleteOwnedTeardownMarkers(env: Env, userId: string): Promise
     await env.FOODIE_KV.put(stateKey, JSON.stringify({ cursor: listed.cursor }));
     throw new AccountDeletionIncomplete();
   }
-  await env.FOODIE_KV.delete(stateKey);
+  await env.FOODIE_KV.put(stateKey, JSON.stringify({ done: true }));
 }
 
 /**
@@ -1415,6 +1429,7 @@ async function deleteAccountDataInner(env: Env, user: User): Promise<void> {
   // if the transient fence key is removed after a generic failure.
   try {
     await deleteKeys(env, await listKeyNames(env, `hhimported:${userId}:`));
+    await env.FOODIE_KV.delete(`deletescan:hhdeleting:${userId}`);
     await env.FOODIE_KV.delete(`email:${email}`);
     await env.FOODIE_KV.delete(`user:${userId}`);
   } catch {

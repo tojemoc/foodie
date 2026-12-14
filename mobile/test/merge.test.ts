@@ -145,6 +145,32 @@ describe('mergeItems', () => {
     assert.equal(merged.tombstones[0]?.householdLeave, true);
   });
 
+  it('keeps restore suppression and leave cutoff as independent tombstones', () => {
+    const leaveMarker = {
+      id: 'shared',
+      deletedAt: '2026-01-03T00:00:00.000Z',
+      purged: true,
+      householdLeave: true,
+      itemUpdatedAt: '2026-01-02T00:00:00.000Z',
+    };
+    const restoreMarker = {
+      id: 'shared',
+      deletedAt: '2026-01-01T00:00:00.000Z',
+      restoredAt: '2026-01-04T00:00:00.000Z',
+      item: item({ id: 'shared', updatedAt: '2026-01-01T00:00:00.000Z' }),
+    };
+    const merged = mergeItems(
+      [item({ id: 'shared', updatedAt: '2026-01-05T00:00:00.000Z' })],
+      [],
+      [],
+      [leaveMarker, restoreMarker],
+    );
+    assert.deepEqual(merged.items, []);
+    assert.equal(merged.tombstones.length, 2);
+    assert.equal(merged.tombstones.some((t) => t.restoredAt), true);
+    assert.equal(merged.tombstones.some((t) => t.householdLeave), true);
+  });
+
   it('keeps a concurrent personal edit while suppressing stale shared items', () => {
     const merged = mergeItems([
       item({ id: 'milk', updatedAt: '2026-01-01T00:00:00.000Z' }),

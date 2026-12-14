@@ -214,7 +214,7 @@ export default function SettingsScreen() {
       setStatus('Household changed — refresh and confirm again.');
       return;
     }
-    const retryingPendingLeave = !household && pendingLeave?.code === code;
+    const retryingPendingLeave = pendingLeave?.code === code;
     const effectiveCopy = retryingPendingLeave ? pendingLeave.copy : copy;
     setLeaveChooserOpen(false);
     setBusy(true);
@@ -241,13 +241,14 @@ export default function SettingsScreen() {
       invalidateInventorySync();
       setHousehold(null);
       setPendingLeave(null);
-      if (!effectiveCopy && !retryingPendingLeave && getStorageEditRevision() === editBeforeLeave) {
+      const appliedCopy = res.copy ?? effectiveCopy;
+      if (!appliedCopy && !retryingPendingLeave && getStorageEditRevision() === editBeforeLeave) {
         setItems([]);
         setTombstones([]);
         await clearAccountStorage(sess.userId).catch(() => {});
       }
       void syncOnOpen();
-      setStatus(effectiveCopy
+      setStatus(appliedCopy
         ? 'Left household — shared items were copied to your personal inventory.'
         : 'Left household — shared items were not copied.');
     } finally {
@@ -280,6 +281,7 @@ export default function SettingsScreen() {
         setStatus('Sync failed — household deletion cancelled so no local changes are lost.');
         return;
       }
+      const deletedCurrentHousehold = household?.code === code;
       const res = await deleteHousehold(code ?? undefined);
       if (sessionRef.current !== sess) return; // session changed mid-call — drop
       if (res.error) {
@@ -288,11 +290,15 @@ export default function SettingsScreen() {
         return;
       }
       hhGen.current += 1;
-      invalidateInventorySync();
-      setHousehold(null);
+      if (deletedCurrentHousehold || !household) {
+        invalidateInventorySync();
+        setHousehold(null);
+        void syncOnOpen();
+      } else {
+        await refresh().catch(() => {});
+      }
       setPendingDelete(null);
-      void syncOnOpen();
-      setStatus('Household deleted — every member received a personal copy of its final inventory.');
+      setStatus(`Household ${code} deleted — every member received a personal copy of its final inventory.`);
     } finally {
       setBusy(false);
     }
@@ -498,7 +504,7 @@ export default function SettingsScreen() {
             Members share one inventory. Joining moves your server items into the
             shared list; when leaving, choose whether to copy shared items back.
           </Text>
-          {pendingDelete && (!household || !household.createdBy) ? (
+          {pendingDelete ? (
             <>
               <Text style={styles.body}>
                 Deleting household {pendingDelete.code} did not finish on the server.
@@ -515,63 +521,82 @@ export default function SettingsScreen() {
               <Text style={styles.body}>
                 Code {household.code} · {household.members.map((m) => m.username).join(', ')}
               </Text>
-              <Button
-                title="Leave household"
-                variant="secondary"
-                loading={busy}
-                onPress={() => {
-                  leaveHouseholdCode.current = household.code;
-                  setDeleteChooserOpen(false);
-                  setLeaveChooserOpen(true);
-                }}
-              />
-              {leaveChooserOpen && (
-                <View style={styles.choiceBox}>
+              {pendingLeave?.code === household.code ? (
+                <>
                   <Text style={styles.muted}>
-                    Copying gives you a personal snapshot. Without copying, items stay with the
-                    household; if you are the last member, they are deleted with it.
+                    Leaving this household did not finish on the server. The saved choice was
+                    {pendingLeave.copy ? ' to copy items back' : ' to leave without copying'}.
                   </Text>
                   <Button
-                    title="Copy items and leave"
+                    title={pendingLeave.copy
+                      ? 'Retry copy items and leave'
+                      : 'Retry leave without copying'}
                     variant="secondary"
                     loading={busy}
-                    onPress={() => void leaveHouseholdNow(true, leaveHouseholdCode.current)}
+                    onPress={() => void leaveHouseholdNow(pendingLeave.copy, pendingLeave.code)}
                   />
-                  <Button
-                    title="Leave without copying"
-                    variant="danger"
-                    loading={busy}
-                    onPress={() => void leaveHouseholdNow(false, leaveHouseholdCode.current)}
-                  />
-                  <Button title="Cancel" variant="ghost" onPress={() => setLeaveChooserOpen(false)} />
-                </View>
-              )}
-              {session.userId === household.createdBy && (
+                </>
+              ) : (
                 <>
                   <Button
-                    title="Delete household"
-                    variant="danger"
+                    title="Leave household"
+                    variant="secondary"
                     loading={busy}
                     onPress={() => {
-                      deleteHouseholdCode.current = household.code;
-                      setLeaveChooserOpen(false);
-                      setDeleteChooserOpen(true);
+                      leaveHouseholdCode.current = household.code;
+                      setDeleteChooserOpen(false);
+                      setLeaveChooserOpen(true);
                     }}
                   />
-                  {deleteChooserOpen && (
+                  {leaveChooserOpen && (
                     <View style={styles.choiceBox}>
                       <Text style={styles.muted}>
-                        This ends the household for everyone. Every member receives a personal
-                        copy of the final shared inventory before the household is deleted.
+                        Copying gives you a personal snapshot. Without copying, items stay with the
+                        household; if you are the last member, they are deleted with it.
                       </Text>
                       <Button
-                        title="Copy items to members and delete"
+                        title="Copy items and leave"
+                        variant="secondary"
+                        loading={busy}
+                        onPress={() => void leaveHouseholdNow(true, leaveHouseholdCode.current)}
+                      />
+                      <Button
+                        title="Leave without copying"
                         variant="danger"
                         loading={busy}
-                        onPress={() => void deleteHouseholdNow(deleteHouseholdCode.current)}
+                        onPress={() => void leaveHouseholdNow(false, leaveHouseholdCode.current)}
                       />
-                      <Button title="Cancel" variant="ghost" onPress={() => setDeleteChooserOpen(false)} />
+                      <Button title="Cancel" variant="ghost" onPress={() => setLeaveChooserOpen(false)} />
                     </View>
+                  )}
+                  {session.userId === household.createdBy && (
+                    <>
+                      <Button
+                        title="Delete household"
+                        variant="danger"
+                        loading={busy}
+                        onPress={() => {
+                          deleteHouseholdCode.current = household.code;
+                          setLeaveChooserOpen(false);
+                          setDeleteChooserOpen(true);
+                        }}
+                      />
+                      {deleteChooserOpen && (
+                        <View style={styles.choiceBox}>
+                          <Text style={styles.muted}>
+                            This ends the household for everyone. Every member receives a personal
+                            copy of the final shared inventory before the household is deleted.
+                          </Text>
+                          <Button
+                            title="Copy items to members and delete"
+                            variant="danger"
+                            loading={busy}
+                            onPress={() => void deleteHouseholdNow(deleteHouseholdCode.current)}
+                          />
+                          <Button title="Cancel" variant="ghost" onPress={() => setDeleteChooserOpen(false)} />
+                        </View>
+                      )}
+                    </>
                   )}
                 </>
               )}
