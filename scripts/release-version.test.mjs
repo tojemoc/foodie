@@ -36,6 +36,16 @@ test('ignores prerelease tags and compares numeric version parts', () => {
   assert.equal(latestProductionVersion(tags, '3.0.0'), '3.10.0');
 });
 
+test('never regresses below a legacy store version when production tags coexist', () => {
+  const tags = ['v3.0.1', 'development-v3.0.11-build11'];
+  assert.equal(latestProductionVersion(tags, '3.0.0'), '3.0.11');
+  assert.equal(nextProductionVersion(tags, '3.0.0', 'patch'), '3.0.12');
+});
+
+test('keeps a higher app fallback version ahead of legacy store versions', () => {
+  assert.equal(latestProductionVersion(['development-v3.0.11-build11'], '3.1.0'), '3.1.0');
+});
+
 test('numbers staging builds within the next patch base version', () => {
   const tags = [
     'v3.0.0',

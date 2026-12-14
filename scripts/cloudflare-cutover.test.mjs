@@ -48,3 +48,12 @@ test('detects persistent writes during the KV copy', () => {
   assert.equal(copySnapshotEqual(before, []), false);
   assert.equal(copySnapshotEqual(before, [...before, { key: 'prefs:u2', value: '{}' }]), false);
 });
+
+test('ignores keys that naturally expired before snapshot comparison', () => {
+  const before = [
+    { key: 'userwritefence:u1', value: '1', expiration: 1050 },
+    { key: 'items:u1', value: '[]' },
+  ];
+  assert.equal(copySnapshotEqual(before, [{ key: 'items:u1', value: '[]' }], 1100), true);
+  assert.equal(copySnapshotEqual(before, [{ key: 'items:u1', value: '[]' }], 1000), false);
+});

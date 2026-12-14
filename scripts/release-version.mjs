@@ -37,10 +37,10 @@ export function latestProductionVersion(tags, fallbackVersion) {
     if (legacy) legacyDevelopmentVersions.push(parseVersion(legacy[1]));
   }
 
-  if (productionVersions.length) return formatVersion(productionVersions.sort(compareVersions).at(-1));
-
-  const baseline = [parseVersion(fallbackVersion), ...legacyDevelopmentVersions].sort(compareVersions).at(-1);
-  return formatVersion(baseline);
+  if (productionVersions.length) {
+    return formatVersion([...productionVersions, ...legacyDevelopmentVersions].sort(compareVersions).at(-1));
+  }
+  return formatVersion([parseVersion(fallbackVersion), ...legacyDevelopmentVersions].sort(compareVersions).at(-1));
 }
 
 export function nextProductionVersion(tags, fallbackVersion, bump) {

@@ -150,9 +150,10 @@ function stableStringify(value) {
   return JSON.stringify(value);
 }
 
-export function copySnapshotEqual(beforeEntries, afterEntries) {
+export function copySnapshotEqual(beforeEntries, afterEntries, nowSeconds = Math.floor(Date.now() / 1000)) {
   const normalize = (entries) => entries
     .filter(({ key }) => shouldCopyKvKey(key))
+    .filter(({ expiration }) => !expiration || expiration > nowSeconds)
     .map(({ key, value, expiration, metadata }) => ({ key, value, expiration, metadata }))
     .sort((a, b) => a.key.localeCompare(b.key));
   return stableStringify(normalize(beforeEntries)) === stableStringify(normalize(afterEntries));
@@ -210,7 +211,7 @@ async function copyKv(yes) {
   console.log('Verifying the staging snapshot remained frozen during the copy...');
   const verification = await exportKv(STAGING_KV);
   if (!copySnapshotEqual(stagingBackup.backup.entries, verification.entries)) {
-    throw new OperationalError('Staging KV changed during the copy; production was not promoted. Investigate the write freeze, then rerun copy-kv before deploying production.');
+    throw new OperationalError('Staging KV changed during the copy. Production KV was written, but the production hostname was not moved; investigate the write freeze, then rerun copy-kv before deploying production.');
   }
 
   const skipped = skippedTransient + skippedExpiring;
@@ -280,16 +281,34 @@ async function ensurePagesDnsRecord(hostname, projectName) {
 
 async function rebindPagesDomain(hostname, targetProject) {
   const projects = await listPagesProjects();
+  const detachedFrom = [];
   for (const project of projects) {
     const domains = await pagesDomains(project.name);
     if (project.name !== targetProject && domains.some((domain) => domain.name === hostname)) {
       await cf('DELETE', `/accounts/${accountId()}/pages/projects/${encodeURIComponent(project.name)}/domains/${encodeURIComponent(hostname)}`);
+      detachedFrom.push(project.name);
       console.log(`Removed ${hostname} from Pages project ${project.name}`);
     }
   }
   const targetDomains = await pagesDomains(targetProject);
   if (!targetDomains.some((domain) => domain.name === hostname)) {
-    await cf('POST', `/accounts/${accountId()}/pages/projects/${encodeURIComponent(targetProject)}/domains`, { name: hostname });
+    try {
+      await cf('POST', `/accounts/${accountId()}/pages/projects/${encodeURIComponent(targetProject)}/domains`, { name: hostname });
+    } catch (error) {
+      let rollbackFailed = false;
+      for (const projectName of detachedFrom) {
+        try {
+          await cf('POST', `/accounts/${accountId()}/pages/projects/${encodeURIComponent(projectName)}/domains`, { name: hostname });
+          console.error(`Restored ${hostname} to Pages project ${projectName} after the replacement attach failed`);
+        } catch {
+          rollbackFailed = true;
+        }
+      }
+      if (rollbackFailed) {
+        throw new OperationalError(`Failed to attach ${hostname} to Pages project ${targetProject}, and rollback to the previous Pages project also failed; repair the Pages custom domain manually before continuing`);
+      }
+      throw error;
+    }
     console.log(`Attached ${hostname} to Pages project ${targetProject}`);
   } else {
     console.log(`${hostname} already attached to Pages project ${targetProject}`);
@@ -317,7 +336,19 @@ async function rebindWorkerDomain(hostname, service) {
     await cf('DELETE', `/accounts/${accountId()}/workers/domains/${existing.id}`);
     console.log(`Detached ${hostname} from Worker ${existing.service}`);
   }
-  await cf('PUT', `/accounts/${accountId()}/workers/domains`, { hostname, service, zone_name: ZONE_NAME });
+  try {
+    await cf('PUT', `/accounts/${accountId()}/workers/domains`, { hostname, service, zone_name: ZONE_NAME });
+  } catch (error) {
+    if (existing) {
+      try {
+        await cf('PUT', `/accounts/${accountId()}/workers/domains`, { hostname, service: existing.service, zone_name: ZONE_NAME });
+        console.error(`Restored ${hostname} to Worker ${existing.service} after the replacement attach failed`);
+      } catch {
+        throw new OperationalError(`Failed to attach ${hostname} to Worker ${service}, and rollback to Worker ${existing.service} also failed; repair the Worker domain manually before continuing`);
+      }
+    }
+    throw error;
+  }
   console.log(`Attached ${hostname} to Worker ${service}`);
 }
 
