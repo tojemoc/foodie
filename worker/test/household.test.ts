@@ -1812,6 +1812,99 @@ describe('household inventory ownership', () => {
     assert.deepEqual(JSON.parse(kv.data.get('items:u1')!), []);
   });
 
+  it('combines fresh and flush tombstones when retrying item writes', async () => {
+    class RateLimitThenDeleteKV extends MemoryKV {
+      failed = false;
+      override async put(key: string, value: string) {
+        if (key === 'items:u1' && !this.failed) {
+          this.failed = true;
+          const written = JSON.parse(this.data.get('tombstones:u1') ?? '[]') as unknown[];
+          this.data.set('tombstones:u1', JSON.stringify([
+            ...written,
+            { id: 'shared', deletedAt: new Date().toISOString() },
+          ]));
+          throw new Error('429 too many requests');
+        }
+        return super.put(key, value);
+      }
+    }
+    const kv = new RateLimitThenDeleteKV();
+    seed(kv, 'user:u1', householdUser);
+    const env = envWith(kv);
+
+    await putItems(env, 'u1', [item('shared', '2026-01-01T00:00:00Z')], [{
+      id: 'unrelated',
+      deletedAt: new Date().toISOString(),
+    }]);
+
+    assert.deepEqual(JSON.parse(kv.data.get('items:u1')!), []);
+  });
+
+  it('combines fresh and flush tombstones when removing stored items', async () => {
+    class DeleteAfterTombstoneWriteKV extends MemoryKV {
+      injected = false;
+      override async put(key: string, value: string) {
+        if (key === 'tombstones:u1' && !this.injected) {
+          this.injected = true;
+          await super.put(key, value);
+          const written = JSON.parse(value) as unknown[];
+          this.data.set(key, JSON.stringify([
+            ...written,
+            { id: 'shared', deletedAt: new Date().toISOString() },
+          ]));
+          return;
+        }
+        return super.put(key, value);
+      }
+    }
+    const kv = new DeleteAfterTombstoneWriteKV();
+    seed(kv, 'user:u1', householdUser);
+    seed(kv, 'items:u1', [item('shared', '2026-01-01T00:00:00Z')]);
+    const env = envWith(kv);
+
+    await putTombstones(env, 'u1', [{
+      id: 'unrelated',
+      deletedAt: new Date().toISOString(),
+    }]);
+
+    assert.deepEqual(JSON.parse(kv.data.get('items:u1')!), []);
+  });
+
+  it('applies current copy-back invalidation to flush tombstones during reconciliation', async () => {
+    class CopybackAfterTombstoneWriteKV extends MemoryKV {
+      updated = false;
+      override async put(key: string, value: string) {
+        const result = await super.put(key, value);
+        if (key === 'tombstones:u1' && !this.updated) {
+          this.updated = true;
+          const copybackAt = new Date().toISOString();
+          const storedUser = JSON.parse(this.data.get('user:u1')!) as Record<string, unknown>;
+          storedUser.householdCopybacks = {
+            ABC123: { at: copybackAt, itemIds: ['shared'], itemAts: { shared: copybackAt } },
+          };
+          this.data.set('user:u1', JSON.stringify(storedUser));
+        }
+        return result;
+      }
+    }
+    const kv = new CopybackAfterTombstoneWriteKV();
+    seed(kv, 'user:u1', householdUser);
+    const env = envWith(kv);
+    const leaveMarker = {
+      id: 'shared',
+      deletedAt: new Date(Date.now() - 1000).toISOString(),
+      purged: true,
+      householdLeave: true,
+    };
+
+    await putItems(env, 'u1', [item('shared', '2026-01-01T00:00:00Z')], [leaveMarker]);
+
+    assert.deepEqual(
+      (JSON.parse(kv.data.get('items:u1')!) as Array<{ id: string }>).map((i) => i.id),
+      ['shared'],
+    );
+  });
+
   it('rechecks the account fence before retrying a rate-limited item write', async () => {
     class RateLimitThenFenceKV extends MemoryKV {
       failed = false;

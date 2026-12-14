@@ -1022,16 +1022,20 @@ async function flushInventoryWrites(userId: string): Promise<void> {
           }
         };
         await assertHouseholdWritable();
-        const readEffectiveTombstones = async () => {
+        const readEffectiveTombstones = async (produced: Tombstone[] = []) => {
           const ownerUser = userId.startsWith('hh:') ? null : await getUser(batch.env, userId);
           const invalidations = batch.obsoleteHouseholdLeaveMarkers ?? [];
-          return pruneTombstones(((
-            await batch.env.FOODIE_KV.get<Tombstone[]>(`tombstones:${userId}`, 'json')
-          ) ?? []).filter((tombstone) =>
+          const isEffective = (tombstone: Tombstone) =>
             !isObsoleteHouseholdLeave(tombstone, invalidations) &&
             !copybackInvalidatesHouseholdLeave(tombstone, ownerUser) &&
-            (!userId.startsWith('hh:') || !tombstone.householdLeave)
-          ));
+            (!userId.startsWith('hh:') || !tombstone.householdLeave);
+          const stored = ((
+            await batch.env.FOODIE_KV.get<Tombstone[]>(`tombstones:${userId}`, 'json')
+          ) ?? []).filter(isEffective);
+          if (!produced.length) return pruneTombstones(stored);
+          // A fresh read can lag the tombstone write this flush just made, while
+          // a retry must also see tombstones written after that flush began.
+          return pruneTombstones(mergeTombstones(stored, produced.filter(isEffective)));
         };
         // Merge tombstones first — the merged set gates which merged items persist.
         let mergedTombstones: Tombstone[] | undefined;
@@ -1072,7 +1076,7 @@ async function flushInventoryWrites(userId: string): Promise<void> {
             await assertActorsWritable();
             await assertHouseholdWritable();
             const coveredByTombstone = tombstoneCoverage(
-              mergedTombstones ?? await readEffectiveTombstones(),
+              await readEffectiveTombstones(mergedTombstones ?? []),
             );
             const removals = batch.removeStoredItemVersions ?? [];
             const storedItems =
@@ -1107,7 +1111,7 @@ async function flushInventoryWrites(userId: string): Promise<void> {
                 (await batch.env.FOODIE_KV.get<Item[]>(`cards:${userId}`, 'json'))) ??
               [];
             const coveredByTombstone = tombstoneCoverage(
-              mergedTombstones ?? await readEffectiveTombstones(),
+              await readEffectiveTombstones(mergedTombstones ?? []),
             );
             const removals = batch.removeStoredItemVersions ?? [];
             const merged = mergeItemsByVersion(stored, batch.items!).filter(
@@ -1282,6 +1286,7 @@ export async function deleteAccountData(env: Env, user: User): Promise<void> {
     // account active, so normal saves must resume.
     if (!(err instanceof AccountDeletionIncomplete)) {
       await env.FOODIE_KV.delete(fenceKey).catch(() => {});
+      await env.FOODIE_KV.delete(`deletescan:hhdeleting:${user.id}`).catch(() => {});
     }
     throw err;
   }

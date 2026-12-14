@@ -223,6 +223,25 @@ describe('deleteAccountData', () => {
     assert.equal(kv.data.has('hhdeleting:H1'), true);
   });
 
+  it('clears completed teardown scan progress when deletion rolls back', async () => {
+    class CleanupFailureKV extends MemoryKV {
+      override async put(key: string, value: string) {
+        if (key === 'deletehouseholds:u1') throw new Error('cleanup write failed');
+        return super.put(key, value);
+      }
+    }
+    const kv = new CleanupFailureKV();
+    seed(kv, 'user:u1', { ...user, household: 'ABC123' });
+    seed(kv, 'email:jakub@example.com', 'u1');
+    seed(kv, 'hhdeleting:ABC123', 'u1');
+
+    await assert.rejects(deleteAccountData(envWith(kv), { ...user, household: 'ABC123' }), /cleanup write failed/);
+
+    assert.equal(kv.data.has('userwritefence:u1'), false);
+    assert.equal(kv.data.has('deletescan:hhdeleting:u1'), false);
+    assert.equal(kv.data.has('hhdeleting:ABC123'), false);
+  });
+
   it('resumes bounded credential scans across deletion retries', async () => {
     const kv = new MemoryKV();
     seed(kv, 'user:u1', user);
