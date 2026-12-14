@@ -1035,7 +1035,10 @@ async function flushInventoryWrites(userId: string): Promise<void> {
           if (!produced.length) return pruneTombstones(stored);
           // A fresh read can lag the tombstone write this flush just made, while
           // a retry must also see tombstones written after that flush began.
-          return pruneTombstones(mergeTombstones(stored, produced.filter(isEffective)));
+          return pruneTombstones(mergeTombstones(
+            pruneTombstones(stored),
+            pruneTombstones(produced.filter(isEffective)),
+          ));
         };
         // Merge tombstones first — the merged set gates which merged items persist.
         let mergedTombstones: Tombstone[] | undefined;

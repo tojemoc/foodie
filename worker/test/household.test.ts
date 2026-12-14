@@ -1905,6 +1905,42 @@ describe('household inventory ownership', () => {
     );
   });
 
+  it('does not let an expired purge hide a fresh deletion during reconciliation', async () => {
+    class LaggingTombstoneReadKV extends MemoryKV {
+      tombstoneWritten = false;
+      lagged = false;
+      override async put(key: string, value: string) {
+        const result = await super.put(key, value);
+        if (key === 'tombstones:u1') this.tombstoneWritten = true;
+        return result;
+      }
+      override async get(key: string, type?: string) {
+        if (key === 'tombstones:u1' && this.tombstoneWritten && !this.lagged) {
+          this.lagged = true;
+          return [{ id: 'shared', deletedAt: expired, purged: true }];
+        }
+        return super.get(key, type);
+      }
+    }
+    const expired = new Date(Date.now() - 31 * 24 * 60 * 60 * 1000).toISOString();
+    const fresh = new Date().toISOString();
+    const kv = new LaggingTombstoneReadKV();
+    seed(kv, 'user:u1', householdUser);
+    const env = envWith(kv);
+
+    await putItems(env, 'u1', [item('shared', '2026-01-01T00:00:00Z')], [{
+      id: 'shared',
+      deletedAt: fresh,
+    }]);
+
+    assert.equal(kv.lagged, true);
+    assert.deepEqual(JSON.parse(kv.data.get('items:u1')!), []);
+    const tombstones = JSON.parse(kv.data.get('tombstones:u1')!) as Array<{ deletedAt: string; purged?: boolean }>;
+    assert.equal(tombstones.length, 1);
+    assert.equal(tombstones[0]?.deletedAt, fresh);
+    assert.equal(tombstones[0]?.purged, undefined);
+  });
+
   it('rechecks the account fence before retrying a rate-limited item write', async () => {
     class RateLimitThenFenceKV extends MemoryKV {
       failed = false;
