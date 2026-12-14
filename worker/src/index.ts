@@ -38,8 +38,13 @@ export default {
     let response: Response;
 
     try {
+      const maintenance = env.MAINTENANCE_MODE?.trim().toLowerCase();
+      if (maintenance === '1' || maintenance === 'true') {
+        response = jsonResponse({ error: 'Foodie is temporarily unavailable while storage is migrated.' }, 503, env);
+      }
+
       // ── Auth — passkey ──────────────────────────────────────────────────────
-      if (pathname === '/auth/register/begin'  && request.method === 'POST') response = await registerBegin(request, env);
+      else if (pathname === '/auth/register/begin'  && request.method === 'POST') response = await registerBegin(request, env);
       else if (pathname === '/auth/register/finish' && request.method === 'POST') response = await registerFinish(request, env);
       else if (pathname === '/auth/login/begin'     && request.method === 'POST') response = await loginBegin(request, env);
       else if (pathname === '/auth/login/finish'    && request.method === 'POST') response = await loginFinish(request, env);

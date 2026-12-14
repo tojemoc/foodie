@@ -52,22 +52,32 @@ The script uses `CLOUDFLARE_API_TOKEN` when present, otherwise the local `wrangl
 
    At this point `foodie.tjm.sk` still talks to the old API Worker through `foodie-api.tjm.sk`; that is intentional.
 
-4. Prepare a secrets file outside the repository, for example `~/.foodie-production-secrets.env` with mode `600`:
+4. Prepare a secrets file outside the repository, for example `~/.foodie-production-secrets.json` with mode `600`:
 
-   ```sh
-   JWT_SECRET=...
-   BREVO_API_KEY=...
-   VAPID_PRIVATE_KEY=...
-   VAPID_PUBLIC_KEY=...
+   ```json
+   {
+     "JWT_SECRET": "...",
+     "BREVO_API_KEY": "...",
+     "VAPID_PRIVATE_KEY": "...",
+     "VAPID_PUBLIC_KEY": "..."
+   }
    ```
 
-   Cloudflare secrets are per Worker service, so they cannot be copied from `foodie-api-staging`. Use the existing values where required; rotating `JWT_SECRET` invalidates current sessions, and the Worker refuses to issue or verify sessions when it is absent.
+   Cloudflare secrets are per Worker service, so they cannot be copied from `foodie-api-staging`. Use the existing values where required; rotating `JWT_SECRET` invalidates current sessions, and the Worker refuses to issue or verify sessions when it is absent. Use JSON rather than dotenv here so dollar signs in secret values are not expanded.
 
-5. In one low-traffic window, copy staging KV into production KV, create the production Worker without moving the API hostname, and immediately move the hostname:
+5. In one low-traffic window, put the currently live API into maintenance mode while keeping `foodie-api.tjm.sk` attached to the staging Worker:
+
+   ```sh
+   (cd worker && npx wrangler deploy --env staging --var MAINTENANCE_MODE:1 --domain foodie-api.tjm.sk)
+   ```
+
+   The extra `--domain` is required for this one deploy because Wrangler reconciles custom domains with the deploy target list; without it, the staging deploy can detach `foodie-api.tjm.sk` before production is ready. Wait at least 60 seconds for deployment propagation and in-flight requests, then verify `https://foodie-api.tjm.sk/auth/me` returns 503. This is the write freeze that prevents inventory changes being lost between the KV copy and the hostname move.
+
+6. Copy staging KV into production KV, create the production Worker without moving the API hostname, and immediately move the hostname:
 
    ```sh
    node scripts/cloudflare-cutover.mjs copy-kv --yes
-   (cd worker && npx wrangler deploy --env="" --secrets-file ~/.foodie-production-secrets.env)
+   (cd worker && npx wrangler deploy --env="" --secrets-file ~/.foodie-production-secrets.json)
    (cd worker && npx wrangler deploy --env production)
    ```
 
@@ -75,13 +85,13 @@ The script uses `CLOUDFLARE_API_TOKEN` when present, otherwise the local `wrangl
 
    Securely remove the temporary secrets file after the deploys succeed.
 
-6. Deploy the staging Worker with its new hostname and staging frontend origin:
+7. Deploy the staging Worker normally with its new hostname and staging frontend origin. This removes both the temporary maintenance variable and the temporary production custom-domain target:
 
    ```sh
    (cd worker && npx wrangler deploy --env staging)
    ```
 
-7. Verify and repair domain bindings if needed:
+8. Verify and repair domain bindings if needed:
 
    ```sh
    node scripts/cloudflare-cutover.mjs status
@@ -95,7 +105,7 @@ The script uses `CLOUDFLARE_API_TOKEN` when present, otherwise the local `wrangl
    - `foodie-api.tjm.sk`: `foodie-api-production`
    - `foodie-api-staging.tjm.sk`: `foodie-api-staging`
 
-8. Exercise the real flows before opening the production release workflow:
+9. Exercise the real flows before opening the production release workflow:
 
    - production web sign-in magic link and item sync
    - staging web sign-in magic link and item sync

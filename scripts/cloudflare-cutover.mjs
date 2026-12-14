@@ -84,7 +84,6 @@ async function listKvKeys(namespaceId) {
     }
     keys.push(...payload.result);
     cursor = payload.result_info?.cursor ?? '';
-    if (!payload.result?.length) break;
   } while (cursor);
   return keys;
 }

@@ -124,6 +124,8 @@ export interface Env {
   MAGIC_LINK_GATE:     DurableObjectNamespace;
   JWT_SECRET:          string;
   BREVO_API_KEY?:      string;
+  /** When "1"/"true", all API requests return 503 during the storage cutover. */
+  MAINTENANCE_MODE?:   string;
   /** When "1"/"true", missing BREVO_API_KEY may echo magic token/code for local testing. */
   MAGIC_DEV_ECHO?:     string;
   /** base64url uncompressed P-256 public key (safe to expose to clients). */
