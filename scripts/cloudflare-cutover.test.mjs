@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { copySnapshotEqual, hasMinimumTtl, redactDiagnosticPath, shouldCopyKvKey } from './cloudflare-cutover.mjs';
+import { copySnapshotEqual, hasMinimumTtl, reconciliationPlan, redactDiagnosticPath, shouldCopyKvKey } from './cloudflare-cutover.mjs';
 
 test('copies persistent account and inventory keys', () => {
   for (const key of ['user:u1', 'email:a@example.com', 'prefs:u1', 'items:u1', 'household:ABC', 'pushsub:u1:abc']) {
@@ -56,4 +56,29 @@ test('ignores keys that naturally expired before snapshot comparison', () => {
   ];
   assert.equal(copySnapshotEqual(before, [{ key: 'items:u1', value: '[]' }], 1100), true);
   assert.equal(copySnapshotEqual(before, [{ key: 'items:u1', value: '[]' }], 1000), false);
+});
+
+test('reconciles only tracked migration writes while preserving untouched production keys', () => {
+  const baseline = [
+    { key: 'items:u1', value: 'original', metadata: { b: 2, a: 1 } },
+    { key: 'items:legacy', value: 'legacy-only' },
+  ];
+  const current = [
+    { key: 'items:u1', value: 'overwritten', metadata: { a: 1, b: 2 } },
+    { key: 'items:legacy', value: 'legacy-only' },
+    { key: 'items:deleted-in-staging', value: 'migration-write' },
+    { key: 'items:untracked-production-write', value: 'keep' },
+  ];
+
+  const plan = reconciliationPlan(baseline, current, 1000, ['items:u1', 'items:deleted-in-staging']);
+  assert.deepEqual(plan.writes, [{ key: 'items:u1', value: 'original', metadata: { b: 2, a: 1 } }]);
+  assert.deepEqual(plan.deletes, ['items:deleted-in-staging']);
+});
+
+test('treats nearly expired baseline keys as absent during reconciliation', () => {
+  const baseline = [{ key: 'userwritefence:u1', value: '1', expiration: 1104 }];
+  const current = [{ key: 'userwritefence:u1', value: 'copied', expiration: 1104 }];
+  const plan = reconciliationPlan(baseline, current, 1100, ['userwritefence:u1']);
+  assert.deepEqual(plan.writes, []);
+  assert.deepEqual(plan.deletes, ['userwritefence:u1']);
 });

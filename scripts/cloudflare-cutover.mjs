@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -121,10 +121,38 @@ async function exportKv(namespaceId) {
   return { exportedAt: new Date().toISOString(), namespaceId, entries };
 }
 
-function backupPath(namespaceId) {
+function backupDir() {
   const dir = process.env.KV_BACKUP_DIR ?? join(homedir(), '.cache', 'foodie-kv-backups');
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  return join(dir, `${new Date().toISOString().replaceAll(':', '-')}-${namespaceId}.json`);
+  return dir;
+}
+
+function backupPath(namespaceId) {
+  return join(backupDir(), `${new Date().toISOString().replaceAll(':', '-')}-${namespaceId}.json`);
+}
+
+function migrationStatePath() {
+  return join(backupDir(), 'production-copy-state.json');
+}
+
+function writeJsonAtomic(path, value) {
+  const temporaryPath = `${path}.tmp`;
+  writeFileSync(temporaryPath, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
+  renameSync(temporaryPath, path);
+}
+
+function readMigrationState() {
+  const path = migrationStatePath();
+  if (!existsSync(path)) return null;
+  try {
+    const state = JSON.parse(readFileSync(path, 'utf8'));
+    if (state?.version !== 1 || !['in-progress', 'complete'].includes(state.status) || typeof state.productionBackupPath !== 'string' || !Array.isArray(state.writtenKeys)) {
+      throw new Error('invalid schema');
+    }
+    return state;
+  } catch {
+    throw new OperationalError(`KV copy state at ${path} is unreadable; restore it or reconcile production manually from the pre-copy backup before retrying`);
+  }
 }
 
 async function backupKv(namespaceId) {
@@ -159,6 +187,45 @@ export function copySnapshotEqual(beforeEntries, afterEntries, nowSeconds = Math
   return stableStringify(normalize(beforeEntries)) === stableStringify(normalize(afterEntries));
 }
 
+function kvEntriesEqual(a, b) {
+  return a.value === b.value
+    && (a.expiration ?? null) === (b.expiration ?? null)
+    && stableStringify(a.metadata ?? null) === stableStringify(b.metadata ?? null);
+}
+
+function copyableEntry(entry) {
+  return {
+    key: entry.key,
+    value: entry.value,
+    ...(entry.expiration ? { expiration: entry.expiration } : {}),
+    ...(entry.metadata ? { metadata: entry.metadata } : {}),
+  };
+}
+
+export function reconciliationPlan(baselineEntries, currentEntries, nowSeconds, affectedKeys) {
+  const restorableBaseline = new Map();
+  for (const entry of baselineEntries) {
+    if (!shouldCopyKvKey(entry.key)) continue;
+    if (entry.expiration && entry.expiration <= nowSeconds + 5) continue;
+    restorableBaseline.set(entry.key, copyableEntry(entry));
+  }
+
+  const currentPersistent = new Map();
+  for (const entry of currentEntries) {
+    if (shouldCopyKvKey(entry.key)) currentPersistent.set(entry.key, entry);
+  }
+
+  const writes = [];
+  const deletes = [];
+  for (const key of new Set(affectedKeys)) {
+    const baseline = restorableBaseline.get(key);
+    const current = currentPersistent.get(key);
+    if (baseline && (!current || !kvEntriesEqual(baseline, current))) writes.push(baseline);
+    if (!baseline && current) deletes.push(key);
+  }
+  return { writes, deletes };
+}
+
 async function assertMaintenanceMode() {
   let response;
   try {
@@ -172,6 +239,69 @@ async function assertMaintenanceMode() {
   }
 }
 
+async function bulkWriteKv(namespaceId, entries) {
+  let written = 0;
+  const successfulKeys = [];
+  const unsuccessfulKeys = [];
+  for (let index = 0; index < entries.length; index += 500) {
+    const batch = entries.slice(index, index + 500);
+    const result = await cf('PUT', `/accounts/${accountId()}/storage/kv/namespaces/${namespaceId}/bulk`, batch);
+    if (typeof result?.successful_key_count !== 'number') throw new OperationalError('KV bulk write response did not report successful_key_count');
+    const failed = new Set(result.unsuccessful_keys ?? []);
+    written += result.successful_key_count;
+    successfulKeys.push(...batch.filter(({ key }) => !failed.has(key)).map(({ key }) => key));
+    unsuccessfulKeys.push(...failed);
+  }
+  return { written, successfulKeys, unsuccessfulKeys };
+}
+
+async function bulkDeleteKv(namespaceId, keys) {
+  const unsuccessfulKeys = [];
+  for (let index = 0; index < keys.length; index += 500) {
+    const result = await cf('POST', `/accounts/${accountId()}/storage/kv/namespaces/${namespaceId}/bulk/delete`, keys.slice(index, index + 500));
+    if (typeof result?.successful_key_count !== 'number') throw new OperationalError('KV bulk delete response did not report successful_key_count');
+    unsuccessfulKeys.push(...(result.unsuccessful_keys ?? []));
+  }
+  return { unsuccessfulKeys };
+}
+
+function readProductionBackup(path) {
+  try {
+    const backup = JSON.parse(readFileSync(path, 'utf8'));
+    if (backup?.namespaceId !== PRODUCTION_KV || !Array.isArray(backup.entries)) throw new Error('invalid schema');
+    return backup;
+  } catch {
+    throw new OperationalError(`Could not read the pre-copy production backup at ${path}; restore that file before retrying copy-kv`);
+  }
+}
+
+async function reconcileProductionToBackup(path, affectedKeys) {
+  const baseline = readProductionBackup(path);
+  const current = await exportKv(PRODUCTION_KV);
+  const plan = reconciliationPlan(baseline.entries, current.entries, Math.floor(Date.now() / 1000), affectedKeys);
+  if (!plan.writes.length && !plan.deletes.length) {
+    console.log('Production KV already matches the pre-copy baseline for persistent keys');
+    return;
+  }
+
+  const writes = await bulkWriteKv(PRODUCTION_KV, plan.writes);
+  if (writes.unsuccessfulKeys.length) {
+    throw new OperationalError(`Production KV reconciliation could not restore ${writes.unsuccessfulKeys.length} keys; rerun copy-kv before deploying production`);
+  }
+  const deletes = await bulkDeleteKv(PRODUCTION_KV, plan.deletes);
+  if (deletes.unsuccessfulKeys.length) {
+    throw new OperationalError(`Production KV reconciliation could not remove ${deletes.unsuccessfulKeys.length} prior migration keys; rerun copy-kv before deploying production`);
+  }
+  console.log(`Reconciled production KV to the pre-copy baseline: restored ${plan.writes.length} keys and removed ${plan.deletes.length} prior migration keys`);
+}
+
+function writeMigrationState(state) {
+  writeJsonAtomic(migrationStatePath(), {
+    ...state,
+    updatedAt: new Date().toISOString(),
+  });
+}
+
 async function copyKv(yes) {
   if (!yes) throw new OperationalError('copy-kv overwrites matching production keys; rerun with --yes after reviewing the plan');
   await assertMaintenanceMode();
@@ -180,14 +310,25 @@ async function copyKv(yes) {
   console.log(`Staging backup: ${stagingBackup.count} keys -> ${stagingBackup.path}`);
   console.log(`Production backup: ${productionBackup.count} keys -> ${productionBackup.path}`);
 
+  const priorState = readMigrationState();
+  let state;
+  if (priorState?.status === 'in-progress') {
+    console.log('Reconciling production KV from the prior incomplete copy before retrying...');
+    await reconcileProductionToBackup(priorState.productionBackupPath, priorState.writtenKeys);
+    state = { ...priorState, writtenKeys: [] };
+  } else {
+    state = {
+      version: 1,
+      status: 'in-progress',
+      productionBackupPath: productionBackup.path,
+      writtenKeys: [],
+    };
+  }
+  writeMigrationState(state);
+
   const entries = stagingBackup.backup.entries
     .filter(({ key }) => shouldCopyKvKey(key))
-    .map(({ key, value, expiration, metadata }) => ({
-      key,
-      value,
-      ...(expiration ? { expiration } : {}),
-      ...(metadata ? { metadata } : {}),
-    }));
+    .map(copyableEntry);
   const skippedTransient = stagingBackup.backup.entries.length - entries.length;
 
   let written = 0;
@@ -201,19 +342,21 @@ async function copyKv(yes) {
       return false;
     });
     if (!batch.length) continue;
-    const result = await cf('PUT', `/accounts/${accountId()}/storage/kv/namespaces/${PRODUCTION_KV}/bulk`, batch);
-    if (typeof result?.successful_key_count !== 'number') throw new OperationalError('KV bulk write response did not report successful_key_count');
-    written += result.successful_key_count;
-    unsuccessful.push(...(result.unsuccessful_keys ?? []));
+    state.writtenKeys = [...new Set([...state.writtenKeys, ...batch.map(({ key }) => key)])];
+    writeMigrationState(state);
+    const result = await bulkWriteKv(PRODUCTION_KV, batch);
+    written += result.written;
+    unsuccessful.push(...result.unsuccessfulKeys);
   }
-  if (unsuccessful.length) throw new OperationalError(`KV copy incomplete for ${unsuccessful.length} keys; rerun copy-kv after checking the backups`);
+  if (unsuccessful.length) throw new OperationalError(`KV copy incomplete for ${unsuccessful.length} keys; rerun copy-kv. The retry will first reconcile production KV from ${state.productionBackupPath}`);
 
   console.log('Verifying the staging snapshot remained frozen during the copy...');
   const verification = await exportKv(STAGING_KV);
   if (!copySnapshotEqual(stagingBackup.backup.entries, verification.entries)) {
-    throw new OperationalError('Staging KV changed during the copy. Production KV was written, but the production hostname was not moved; investigate the write freeze, then rerun copy-kv before deploying production.');
+    throw new OperationalError(`Staging KV changed during the copy. Production KV was written, but the production hostname was not moved; investigate the write freeze, then rerun copy-kv. The retry will first reconcile production KV from ${state.productionBackupPath}`);
   }
 
+  writeMigrationState({ ...state, status: 'complete' });
   const skipped = skippedTransient + skippedExpiring;
   console.log(`Copied ${written}/${entries.length} staging keys into production KV.${skipped ? ` Skipped ${skippedTransient} transient auth keys and ${skippedExpiring} keys with less than 60 seconds remaining.` : ''}`);
 }
@@ -281,39 +424,59 @@ async function ensurePagesDnsRecord(hostname, projectName) {
 
 async function rebindPagesDomain(hostname, targetProject) {
   const projects = await listPagesProjects();
-  const detachedFrom = [];
+  const domainsByProject = new Map();
   for (const project of projects) {
-    const domains = await pagesDomains(project.name);
-    if (project.name !== targetProject && domains.some((domain) => domain.name === hostname)) {
-      await cf('DELETE', `/accounts/${accountId()}/pages/projects/${encodeURIComponent(project.name)}/domains/${encodeURIComponent(hostname)}`);
-      detachedFrom.push(project.name);
-      console.log(`Removed ${hostname} from Pages project ${project.name}`);
-    }
+    domainsByProject.set(project.name, await pagesDomains(project.name));
   }
-  const targetDomains = await pagesDomains(targetProject);
-  if (!targetDomains.some((domain) => domain.name === hostname)) {
-    try {
+  const targetDomains = domainsByProject.get(targetProject) ?? await pagesDomains(targetProject);
+  const sourceProjects = projects
+    .filter((project) => project.name !== targetProject)
+    .filter((project) => domainsByProject.get(project.name)?.some((domain) => domain.name === hostname))
+    .map((project) => project.name);
+  const alreadyAttached = targetDomains.some((domain) => domain.name === hostname);
+
+  const detachedFrom = [];
+  let replacementAttachAttempted = false;
+  try {
+    for (const projectName of sourceProjects) {
+      await cf('DELETE', `/accounts/${accountId()}/pages/projects/${encodeURIComponent(projectName)}/domains/${encodeURIComponent(hostname)}`);
+      detachedFrom.push(projectName);
+      console.log(`Removed ${hostname} from Pages project ${projectName}`);
+    }
+
+    if (!alreadyAttached) {
+      replacementAttachAttempted = true;
       await cf('POST', `/accounts/${accountId()}/pages/projects/${encodeURIComponent(targetProject)}/domains`, { name: hostname });
-    } catch (error) {
-      let rollbackFailed = false;
-      for (const projectName of detachedFrom) {
-        try {
-          await cf('POST', `/accounts/${accountId()}/pages/projects/${encodeURIComponent(projectName)}/domains`, { name: hostname });
-          console.error(`Restored ${hostname} to Pages project ${projectName} after the replacement attach failed`);
-        } catch {
-          rollbackFailed = true;
-        }
-      }
-      if (rollbackFailed) {
-        throw new OperationalError(`Failed to attach ${hostname} to Pages project ${targetProject}, and rollback to the previous Pages project also failed; repair the Pages custom domain manually before continuing`);
-      }
-      throw error;
+      console.log(`Attached ${hostname} to Pages project ${targetProject}`);
+    } else {
+      console.log(`${hostname} already attached to Pages project ${targetProject}`);
     }
-    console.log(`Attached ${hostname} to Pages project ${targetProject}`);
-  } else {
-    console.log(`${hostname} already attached to Pages project ${targetProject}`);
+    await ensurePagesDnsRecord(hostname, targetProject);
+  } catch (error) {
+    let rollbackFailed = false;
+    if (replacementAttachAttempted) {
+      try {
+        const currentTargetDomains = await pagesDomains(targetProject);
+        if (currentTargetDomains.some((domain) => domain.name === hostname)) {
+          await cf('DELETE', `/accounts/${accountId()}/pages/projects/${encodeURIComponent(targetProject)}/domains/${encodeURIComponent(hostname)}`);
+        }
+      } catch {
+        rollbackFailed = true;
+      }
+    }
+    for (const projectName of detachedFrom) {
+      try {
+        await cf('POST', `/accounts/${accountId()}/pages/projects/${encodeURIComponent(projectName)}/domains`, { name: hostname });
+        console.error(`Restored ${hostname} to Pages project ${projectName} after the replacement failed`);
+      } catch {
+        rollbackFailed = true;
+      }
+    }
+    if (rollbackFailed) {
+      throw new OperationalError(`Failed to move ${hostname} to Pages project ${targetProject}, and rollback to the previous Pages project also failed; repair the Pages custom domain manually before continuing`);
+    }
+    throw error;
   }
-  await ensurePagesDnsRecord(hostname, targetProject);
 }
 
 async function assertPagesDnsAccess() {
