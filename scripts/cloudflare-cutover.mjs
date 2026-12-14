@@ -38,6 +38,14 @@ function apiToken() {
   return cachedApiToken;
 }
 
+function sanitizeErrorMessage(error) {
+  let message = error instanceof Error ? error.message : String(error);
+  for (const secret of [process.env.CLOUDFLARE_API_TOKEN, cachedApiToken].filter(Boolean)) {
+    message = message.split(secret).join('[redacted]');
+  }
+  return message.replace(/Bearer\s+\S+/gi, 'Bearer [redacted]');
+}
+
 async function cf(method, path, body) {
   const response = await fetch(`https://api.cloudflare.com/client/v4${path}`, {
     method,
@@ -115,6 +123,8 @@ async function backupKv(namespaceId) {
   writeFileSync(path, `${JSON.stringify(backup, null, 2)}\n`, { mode: 0o600 });
   return { path, count: backup.entries.length, backup };
 }
+
+export { sanitizeErrorMessage };
 
 export function shouldCopyKvKey(key) {
   return !['magiclink:', 'magiccode:', 'magicfail:', 'challenge:'].some((prefix) => key.startsWith(prefix));
@@ -310,7 +320,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
       throw new Error('Usage: cloudflare-cutover.mjs status | create | copy-kv --yes | rebind-pages --yes | rebind-workers --yes | rebind-domains --yes');
     }
   } catch (error) {
-    console.error(error.message);
+    console.error(sanitizeErrorMessage(error));
     process.exitCode = 1;
   }
 }
