@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import worker from '../src/index.ts';
+import { maintenanceModeEnabled } from '../src/lib/maintenance.ts';
 
 const ctx = { waitUntil: () => undefined } as never;
 const kv = { get: async () => null } as never;
@@ -22,4 +23,12 @@ test('requests pass through when maintenance mode is absent', async () => {
     ctx,
   );
   assert.equal(response.status, 401);
+});
+
+test('maintenance predicate accepts the documented truthy spellings only', () => {
+  assert.equal(maintenanceModeEnabled({ MAINTENANCE_MODE: '1' }), true);
+  assert.equal(maintenanceModeEnabled({ MAINTENANCE_MODE: ' TrUe ' }), true);
+  assert.equal(maintenanceModeEnabled({ MAINTENANCE_MODE: 'false' }), false);
+  assert.equal(maintenanceModeEnabled({ MAINTENANCE_MODE: '0' }), false);
+  assert.equal(maintenanceModeEnabled({}), false);
 });
