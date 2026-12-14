@@ -94,8 +94,16 @@ export interface HouseholdInfo {
   members: { id: string; username: string; email: string }[];
 }
 
+export interface PendingHouseholdLeave {
+  code: string;
+  copy: boolean;
+}
+
 export const fetchHousehold = () =>
-  request<{ household: HouseholdInfo | null }>('/household', 'GET');
+  request<{
+    household: HouseholdInfo | null;
+    pendingLeave?: PendingHouseholdLeave | null;
+  }>('/household', 'GET');
 
 export const createHousehold = () =>
   request<{ household: HouseholdInfo }>('/household/create', 'POST');
@@ -103,11 +111,11 @@ export const createHousehold = () =>
 export const joinHousehold = (code: string) =>
   request<{ household: { code: string; createdBy: string } }>('/household/join', 'POST', { code });
 
-export const leaveHousehold = (copy = true) =>
-  request<{ ok: boolean }>('/household/leave', 'POST', { copy });
+export const leaveHousehold = (copy = true, code?: string) =>
+  request<{ ok: boolean }>('/household/leave', 'POST', { copy, code });
 
-export const deleteHousehold = () =>
-  request<{ ok: boolean }>('/household/delete', 'POST');
+export const deleteHousehold = (code?: string) =>
+  request<{ ok: boolean }>('/household/delete', 'POST', { code });
 
 export const fetchItems = () =>
   request<{ items: Item[]; tombstones: Tombstone[] }>('/items', 'GET');

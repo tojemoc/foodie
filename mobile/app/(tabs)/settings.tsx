@@ -17,6 +17,7 @@ import {
   leaveHousehold,
   updatePrefs,
   type HouseholdInfo,
+  type PendingHouseholdLeave,
 } from '../../src/api/client';
 import { syncOnOpen, pushToRemote } from '../../src/items/sync';
 import {
@@ -63,10 +64,13 @@ export default function SettingsScreen() {
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState('');
   const [household, setHousehold] = useState<HouseholdInfo | null>(null);
+  const [pendingLeave, setPendingLeave] = useState<PendingHouseholdLeave | null>(null);
   const [notificationCleanupFailed, setNotificationCleanupFailed] = useState(false);
   const [joinCode, setJoinCode] = useState('');
   const [leaveChooserOpen, setLeaveChooserOpen] = useState(false);
   const [deleteChooserOpen, setDeleteChooserOpen] = useState(false);
+  const leaveHouseholdCode = useRef<string | null>(null);
+  const deleteHouseholdCode = useRef<string | null>(null);
   /** Bumped on every household mutation and refresh — a stale in-flight
    *  /household response is dropped instead of overwriting newer state. */
   const hhGen = useRef(0);
@@ -86,13 +90,17 @@ export default function SettingsScreen() {
     if (!session) {
       setEmailOn(false);
       setHousehold(null);
+      setPendingLeave(null);
       return;
     }
     const prefs = await fetchPrefs();
     if (gen !== hhGen.current) return;
     if (!prefs.error) setEmailOn(!!prefs.emailDigest);
     const hh = await fetchHousehold();
-    if (!hh.error && gen === hhGen.current) setHousehold(hh.household ?? null);
+    if (!hh.error && gen === hhGen.current) {
+      setHousehold(hh.household ?? null);
+      setPendingLeave(hh.pendingLeave ?? null);
+    }
   }, [session]);
 
   useEffect(() => {
@@ -191,11 +199,15 @@ export default function SettingsScreen() {
     setStatus(`Joined household ${code} — inventory is now shared.`);
   }
 
-  async function leaveHouseholdNow(copy: boolean) {
+  async function leaveHouseholdNow(copy: boolean, code: string | null) {
     const sess = sessionRef.current;
     const token = getToken();
     if (!sess || !token || sessionRef.current !== sess || getToken() !== token) {
       setStatus('Sign-in changed — household leave cancelled.');
+      return;
+    }
+    if (!code) {
+      setStatus('Household changed — refresh and confirm again.');
       return;
     }
     setLeaveChooserOpen(false);
@@ -212,7 +224,7 @@ export default function SettingsScreen() {
         return;
       }
       const editBeforeLeave = getStorageEditRevision();
-      const res = await leaveHousehold(copy);
+      const res = await leaveHousehold(copy, code ?? undefined);
       if (sessionRef.current !== sess) return; // session changed mid-call — drop
       if (res.error) {
         setStatus(res.error);
@@ -221,6 +233,7 @@ export default function SettingsScreen() {
       hhGen.current += 1;
       invalidateInventorySync();
       setHousehold(null);
+      setPendingLeave(null);
       if (!copy && getStorageEditRevision() === editBeforeLeave) {
         setItems([]);
         setTombstones([]);
@@ -235,11 +248,15 @@ export default function SettingsScreen() {
     }
   }
 
-  async function deleteHouseholdNow() {
+  async function deleteHouseholdNow(code: string | null) {
     const sess = sessionRef.current;
     const token = getToken();
     if (!sess || !token || sessionRef.current !== sess || getToken() !== token) {
       setStatus('Sign-in changed — household deletion cancelled.');
+      return;
+    }
+    if (!code) {
+      setStatus('Household changed — refresh and confirm again.');
       return;
     }
     setDeleteChooserOpen(false);
@@ -256,7 +273,7 @@ export default function SettingsScreen() {
         setStatus('Sync failed — household deletion cancelled so no local changes are lost.');
         return;
       }
-      const res = await deleteHousehold();
+      const res = await deleteHousehold(code ?? undefined);
       if (sessionRef.current !== sess) return; // session changed mid-call — drop
       if (res.error) {
         setStatus(res.error);
@@ -482,6 +499,7 @@ export default function SettingsScreen() {
                 variant="secondary"
                 loading={busy}
                 onPress={() => {
+                  leaveHouseholdCode.current = household.code;
                   setDeleteChooserOpen(false);
                   setLeaveChooserOpen(true);
                 }}
@@ -496,13 +514,13 @@ export default function SettingsScreen() {
                     title="Copy items and leave"
                     variant="secondary"
                     loading={busy}
-                    onPress={() => void leaveHouseholdNow(true)}
+                    onPress={() => void leaveHouseholdNow(true, leaveHouseholdCode.current)}
                   />
                   <Button
                     title="Leave without copying"
                     variant="danger"
                     loading={busy}
-                    onPress={() => void leaveHouseholdNow(false)}
+                    onPress={() => void leaveHouseholdNow(false, leaveHouseholdCode.current)}
                   />
                   <Button title="Cancel" variant="ghost" onPress={() => setLeaveChooserOpen(false)} />
                 </View>
@@ -514,6 +532,7 @@ export default function SettingsScreen() {
                     variant="danger"
                     loading={busy}
                     onPress={() => {
+                      deleteHouseholdCode.current = household.code;
                       setLeaveChooserOpen(false);
                       setDeleteChooserOpen(true);
                     }}
@@ -528,13 +547,27 @@ export default function SettingsScreen() {
                         title="Copy items to members and delete"
                         variant="danger"
                         loading={busy}
-                        onPress={() => void deleteHouseholdNow()}
+                        onPress={() => void deleteHouseholdNow(deleteHouseholdCode.current)}
                       />
                       <Button title="Cancel" variant="ghost" onPress={() => setDeleteChooserOpen(false)} />
                     </View>
                   )}
                 </>
               )}
+            </>
+          ) : pendingLeave ? (
+            <>
+              <Text style={styles.body}>
+                Leaving household {pendingLeave.code} did not finish on the server.
+              </Text>
+              <Button
+                title={pendingLeave.copy
+                  ? 'Retry copy items and leave'
+                  : 'Retry leave without copying'}
+                variant="secondary"
+                loading={busy}
+                onPress={() => void leaveHouseholdNow(pendingLeave.copy, pendingLeave.code)}
+              />
             </>
           ) : (
             <>

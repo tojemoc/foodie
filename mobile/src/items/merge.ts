@@ -13,6 +13,25 @@ function tombstoneScore(t: Tombstone): number {
   return t.purged ? 3 : t.restoredAt ? 2 : t.item ? 1 : 0;
 }
 
+function compareTimestampInstants(a: string, b: string): number {
+  const at = Date.parse(a);
+  const bt = Date.parse(b);
+  if (!Number.isNaN(at) && !Number.isNaN(bt)) return at - bt;
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function coversImportedVersion(importedAt: string, itemAt: string): boolean {
+  const importedTime = Date.parse(importedAt);
+  const itemTime = Date.parse(itemAt);
+  if (Number.isNaN(importedTime) || Number.isNaN(itemTime)) return importedAt === itemAt;
+  return itemTime <= importedTime;
+}
+
+function tombstoneCoversItem(tombstone: Tombstone, item: Item): boolean {
+  if (!tombstone.householdLeave || !tombstone.itemUpdatedAt) return true;
+  return coversImportedVersion(tombstone.itemUpdatedAt, item.updatedAt);
+}
+
 /** LWW merge with tombstones — identical rules to the Worker / PWA client. */
 export function mergeItems(
   localItems: Item[],
@@ -34,7 +53,8 @@ export function mergeItems(
       !existing ||
       tombstoneScore(t) > tombstoneScore(existing) ||
       (tombstoneScore(t) === tombstoneScore(existing) &&
-        t.deletedAt < existing.deletedAt)
+        (compareTimestampInstants(t.deletedAt, existing.deletedAt) *
+          (t.householdLeave && existing.householdLeave ? 1 : -1) > 0))
     ) {
       tombstoneMap.set(t.id, t);
     }
@@ -50,6 +70,9 @@ export function mergeItems(
     }
   }
 
-  const items = Array.from(itemMap.values()).filter((c) => !tombstoneMap.has(c.id));
+  const items = Array.from(itemMap.values()).filter((item) => {
+    const tombstone = tombstoneMap.get(item.id);
+    return !tombstone || !tombstoneCoversItem(tombstone, item);
+  });
   return { items, tombstones };
 }

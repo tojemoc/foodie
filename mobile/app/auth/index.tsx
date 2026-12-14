@@ -1,5 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { StyleSheet, Text, TextInput, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { Button } from '../../src/components/Button';
@@ -16,6 +16,7 @@ export default function AuthScreen() {
   const [sent, setSent] = useState(false);
   const [sentEmail, setSentEmail] = useState('');
   const [code, setCode] = useState('');
+  const codeRef = useRef('');
   const [devCode, setDevCode] = useState('');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -23,6 +24,11 @@ export default function AuthScreen() {
   const [sending, setSending] = useState(false);
 
   const normalizedEmail = email.trim().toLowerCase();
+
+  function updateCode(value: string): void {
+    codeRef.current = value;
+    setCode(value);
+  }
 
   async function requestEmail(
     submittedEmail: string,
@@ -56,16 +62,25 @@ export default function AuthScreen() {
     const submittedEmail = normalizedEmail;
     const result = await requestEmail(submittedEmail);
     if (!result) return;
-    setCode(result.code ?? '');
+    updateCode(result.code ?? '');
     setSentEmail(submittedEmail);
     setSent(true);
   }
 
   async function onResend() {
     if (!sentEmail) return;
+    const before = codeRef.current;
+    const previousDevCode = devCode;
     const result = await requestEmail(sentEmail);
     if (!result) return;
-    setCode(result.code ?? '');
+    // Email mode returns no code; dev mode only overwrites an untouched old dev code.
+    if (
+      result.code &&
+      codeRef.current === before &&
+      (!before || before === previousDevCode)
+    ) {
+      updateCode(result.code);
+    }
     setNotice(`New sign-in email sent to ${sentEmail}.`);
   }
 
@@ -91,7 +106,7 @@ export default function AuthScreen() {
   function resetEmail() {
     setSent(false);
     setSentEmail('');
-    setCode('');
+    updateCode('');
     setDevCode('');
     setError('');
     setNotice('');
@@ -161,7 +176,7 @@ export default function AuthScreen() {
             placeholder="6-digit passcode"
             placeholderTextColor={colors.textMuted}
             value={code}
-            onChangeText={setCode}
+            onChangeText={updateCode}
             onSubmitEditing={() => void onVerify()}
           />
           {!!error && <Text style={styles.error}>{error}</Text>}
