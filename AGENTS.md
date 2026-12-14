@@ -11,26 +11,19 @@ Expo food / grocery tracker — one React Native app serves web (`foodie.tjm.sk`
 1. **React PoC** — Vite + React grocery expiry PWA (ZXing, Tesseract, Dexie, Open Food Facts).
 2. **Architecture reset** — Repo switched to the **Cardex** vanilla-TS shell (passkey/magic-link + KV sync).
 3. **Rebrand + PWA product** — Cardex → Foodie; grocery features on that shell.
-4. **Native Expo rewrite** — PWA camera/OCR/iOS install fragility pushed a SideStore-installable React Native client that reuses the Worker API. Patterns borrowed from the early React PoC and `tojemoc/vmp`’s Expo mobile app.
+4. **Native Expo rewrite** — PWA camera/OCR/iOS install fragility pushed a React Native client that reuses the Worker API and is distributed through the app stores. Patterns borrowed from the early React PoC and `tojemoc/vmp`’s Expo mobile app.
 5. **Expo replaces the PWA** — the same `mobile/` app builds the web bundle (`expo export --platform web` → `mobile/dist` → Cloudflare Pages). Vite PWA deleted.
 
 ### Landed features
 - Magic link (Brevo) + JWT session gate (all platforms; passkeys were PWA-only and are gone)
 - Cloud-primary KV sync, LWW merge + tombstones
 - Barcode scan, multi-format best-before parser (no LLM), multi-source product lookup + cache, offline produce catalog / photo recognition — native only, hidden on web
-- SideStore IPA workflow (`.github/workflows/mobile-artifacts.yml`)
+- Store build/submit CI for iOS and Android
 - Web: Expo Router static export → Pages; email digest only (local notifications are native-only and the web Settings UI hides them); staging/prod CI
 
 ### Roadmap
 - ML Kit OCR in prebuild, shared inventories, prod hardening
 - Keep Worker `/items` schema stable for all clients (`/cards` is a legacy alias)
-
-### SideStore / GitHub Pages
-- Install site: `https://tojemoc.github.io/foodie/` (`altstore-source.json`, `downloads.json` with nightly.link IPA + APK)
-- Published by `mobile-artifacts.yml` (on `publish_release`, waits for Android when enabled) and `publish-sidestore-pages.yml`
-- Artifact names: `mobile-ios-ipa`, `mobile-android-apk`
-- Do not re-run GitHub’s dynamic `pages-build-deployment` — it wipes the Actions site
-- **SideStore caveat:** CI must bump `CFBundleShortVersionString` every release (`scripts/ios-sidestore-marketing-version.mjs` → `major.minor.<build>`); build-number-only bumps do not show Update in SideStore
 
 Prefer reading `README.md` and `mobile/README.md`.
 
@@ -60,6 +53,7 @@ cd mobile && EXPO_PUBLIC_API_URL=http://127.0.0.1:8787 npx expo start
 
 ### Dependencies
 - `mobile/` and `worker/`: plain `npm install` / `npm ci`
+- React/React Native core versions are coupled to the Expo SDK; update them with `npx expo install --fix` during SDK upgrades rather than independently. Renovate intentionally leaves them frozen.
 
 ### Web build notes
 - `npx expo export --platform web` → `mobile/dist` (what the Pages deploys ship)
@@ -68,14 +62,14 @@ cd mobile && EXPO_PUBLIC_API_URL=http://127.0.0.1:8787 npx expo start
 - Magic-link emails carry one `/auth/verify?token=` app-handoff link plus a visible passcode. Web `/auth/verify` tries to hand off to the installed native app and must not auto-consume the token; legacy `/?magic=` links still forward through `app/(tabs)/index.tsx`
 - Auth: magic link + deep link `foodie://` / Universal Links. No passkeys (they were PWA-only).
 - Household ownership: joining logically moves the member's server inventory into `hh:{code}`, and `/items` self-heals older stranded personal inventories. Inactive personal keys are retained as late-write backups because KV cannot serialize cross-isolate ownership transitions; generation-scoped immutable `hhimported:{userId}:{code}` batch markers stop already-imported backups replaying after tombstone expiry or rejoining under a new membership. Leaving can copy or not copy; creator-only household deletion copies the final snapshot to every member before deleting the shared namespace. `householdLeave` purge tombstones suppress stale no-copy caches and must never be merged back into a household; successful copy-backs retire them only for restored item ids, and household teardown reroutes late writes to personal storage.
-- SideStore: see `docs/ios-sidestore-distribution-playbook.md`. IPA builds need the macOS job in `mobile-artifacts.yml` (`macos-26` / Xcode 26.4+ for Expo SDK 57).
+- Native iOS builds need Xcode 26.4+ for Expo SDK 57.
 
 ### Deploy reminders
 - Staging: push to `main` → `.github/workflows/staging.yml`
 - Production: tag `v*` → `.github/workflows/release.yml`
-- Store CI: pushes to `main` locally build and submit staging binaries to testing; `v*` tags locally build production binaries and submit them for release. Android runs on `self-hosted`, iOS on `macos-latest`; both use `.github/workflows/store-build-submit.yml` and require GitHub secrets `EXPO_TOKEN` and `POSTHOG_CLI_API_KEY`.
-- Mobile IPA: workflow_dispatch → `.github/workflows/mobile-artifacts.yml`
-- Android App Links: `mobile/app.config.js` emits the verified HTTPS `/auth/verify` intent filter and `mobile/public/.well-known/assetlinks.json` must be deployed. The file currently contains the EAS upload-key fingerprint; if Play App Signing uses a different certificate, add the Play Console app-signing SHA256 fingerprint too.
+- Store CI: pushes to `main` locally build and submit staging binaries to testing; `v*` tags locally build production binaries and submit them for release. Android runs on `self-hosted`, iOS on `xcode-27`; both use `.github/workflows/store-build-submit.yml` and require GitHub secrets `EXPO_TOKEN` and `POSTHOG_CLI_API_KEY`.
+- Android App Links/credential sharing: `mobile/app.config.js` emits the verified HTTPS `/auth/verify` intent filter and `mobile/public/.well-known/assetlinks.json` must be deployed. It intentionally contains `delegate_permission/common.get_login_creds` plus the EAS upload-key fingerprint and all three Play app-signing fingerprints (classical deployment, hybrid classical, and hybrid post-quantum); keep all of them so App Links and password/passkey sharing work across Android versions.
+- Android release minification is currently off (`android.enableMinifyInReleaseBuilds` unset/false), so Play Console's missing-deobfuscation-file warning is generic. Separately, Play's DEX optimization requirement becomes enforceable in February 2027 for apps over the DEX-size floor; enabling R8 later needs `proguard-android-optimize.txt`, reflection keep-rule validation, a release-device smoke test, and retention/upload of `android/app/build/outputs/mapping/release/mapping.txt` for each version.
 - iOS 27/Xcode 27: keep `expo-build-properties` with `ios.enableSceneSupport: true` while on Expo SDK 57; without it store builds crash before JS in `_UIApplicationEvaluateRuntimeIssueForNoSceneLifecycleAdoption`.
-- App Store/EAS: `mobile/eas.json` production sets `EXPO_PUBLIC_APP_STORE=1` (hides SideStore/update-download UI) and the production Worker URL. After `eas login`/`eas init`, use `eas build --platform ios --profile production` then `eas submit --platform ios`. Universal Links use `mobile/public/.well-known/apple-app-site-association` with Team ID `M9677S4NA9`; iPad support is disabled for the initial App Store release. `mobile/plugins/no-remote-notifications.js` strips the unused APNs entitlement because notifications are local-only; keep it before `expo-notifications` in the plugin list.
+- App Store/EAS: `mobile/eas.json` production sets the production Worker URL. After `eas login`/`eas init`, use `eas build --platform ios --profile production` then `eas submit --platform ios`. Universal Links use `mobile/public/.well-known/apple-app-site-association` with Team ID `M9677S4NA9`; iPad support is disabled for the initial App Store release. `mobile/plugins/no-remote-notifications.js` strips the unused APNs entitlement because notifications are local-only; keep it before `expo-notifications` in the plugin list.
 - Cron digest: hourly `[triggers] crons = ["0 * * * *"]` in `worker/wrangler.toml` — delivers around 08:00 in each user’s `prefs.timezone` (default `Europe/Bratislava`) for items expiring within 7 days; email requires `prefs.emailDigest`

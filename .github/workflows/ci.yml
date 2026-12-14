@@ -1,0 +1,67 @@
+name: CI
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  worker:
+    name: Worker build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+
+      - name: Install worker deps
+        working-directory: worker
+        run: npm ci
+
+      - name: Type-check worker
+        working-directory: worker
+        run: npm run type-check
+
+      - name: Test worker
+        working-directory: worker
+        run: npm test
+
+      - name: Build worker without deploying
+        working-directory: worker
+        run: npx wrangler deploy --dry-run --env staging
+
+  web:
+    name: Web frontend build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+
+      - name: Install mobile deps
+        working-directory: mobile
+        run: npm ci
+
+      - name: Type-check mobile app
+        working-directory: mobile
+        run: npm run typecheck
+
+      - name: Test mobile app
+        working-directory: mobile
+        run: npm test
+
+      - name: Build web app without deploying
+        working-directory: mobile
+        run: npx expo export --platform web
+        env:
+          EXPO_PUBLIC_API_URL: https://foodie-api-staging.tojemoc.workers.dev

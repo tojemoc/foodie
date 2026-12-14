@@ -68,7 +68,7 @@ export interface MagicLinkData {
   expires: number;
   /** Long URL / deep-link token (base64url). */
   token:   string;
-  /** Six-digit passcode for SideStore / paste handoff. */
+  /** Six-digit passcode for manual app sign-in handoff. */
   code:    string;
 }
 
