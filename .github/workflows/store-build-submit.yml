@@ -15,6 +15,16 @@ on:
         description: GitHub Actions runner label
         required: true
         type: string
+      base_version:
+        description: Numeric MAJOR.MINOR.PATCH base version
+        required: false
+        type: string
+        default: ''
+      version_label:
+        description: Full user-visible version label, including any staging suffix
+        required: false
+        type: string
+        default: ''
     secrets:
       EXPO_TOKEN:
         required: true
@@ -63,6 +73,8 @@ jobs:
           POSTHOG_CLI_API_KEY: ${{ secrets.POSTHOG_CLI_API_KEY }}
           NODE_ENV: production
           EAS_BUILD_NO_EXPO_GO_WARNING: 'true'
+          APP_BASE_VERSION: ${{ inputs.base_version }}
+          EXPO_PUBLIC_APP_VERSION_LABEL: ${{ inputs.version_label }}
         run: |
           artifact="build.aab"
           if [ "${{ inputs.platform }}" = "ios" ]; then artifact="build.ipa"; fi

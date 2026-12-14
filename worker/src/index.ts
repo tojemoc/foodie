@@ -16,6 +16,7 @@ import {
 } from './household.js';
 import { getUser }                   from './lib/kv.js';
 import { runExpiryDigest }           from './scheduled/expiry-digest.js';
+import { maintenanceModeEnabled }     from './lib/maintenance.js';
 
 export { MagicLinkGate } from './auth/magic-gate.js';
 
@@ -38,8 +39,12 @@ export default {
     let response: Response;
 
     try {
+      if (maintenanceModeEnabled(env)) {
+        response = jsonResponse({ error: 'Foodie is temporarily unavailable while storage is migrated.' }, 503, env);
+      }
+
       // ── Auth — passkey ──────────────────────────────────────────────────────
-      if (pathname === '/auth/register/begin'  && request.method === 'POST') response = await registerBegin(request, env);
+      else if (pathname === '/auth/register/begin'  && request.method === 'POST') response = await registerBegin(request, env);
       else if (pathname === '/auth/register/finish' && request.method === 'POST') response = await registerFinish(request, env);
       else if (pathname === '/auth/login/begin'     && request.method === 'POST') response = await loginBegin(request, env);
       else if (pathname === '/auth/login/finish'    && request.method === 'POST') response = await loginFinish(request, env);

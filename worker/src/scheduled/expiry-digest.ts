@@ -12,6 +12,7 @@ import {
 } from '../lib/kv.js';
 import { sendBrevoEmail } from '../lib/brevo.js';
 import { sendPushNotification, PushSendError } from '../lib/webpush.js';
+import { maintenanceModeEnabled } from '../lib/maintenance.js';
 
 /** Inclusive day offset from local "today" (0 = today) → next 7 calendar days. */
 const DIGEST_DAYS = 6;
@@ -35,7 +36,18 @@ interface LocalClock {
  * Each channel / subscription is stamped only after a successful send so failed
  * Brevo/push attempts remain eligible for retry later the same local day.
  */
+export function digestDeliveryEnabled(env: Pick<Env, 'DIGEST_ENABLED' | 'MAINTENANCE_MODE'>): boolean {
+  if (maintenanceModeEnabled(env)) return false;
+  const configured = env.DIGEST_ENABLED?.trim().toLowerCase();
+  return configured !== '0' && configured !== 'false';
+}
+
 export async function runExpiryDigest(env: Env): Promise<void> {
+  if (!digestDeliveryEnabled(env)) {
+    console.log('expiry-digest: disabled for this environment, skipping');
+    return;
+  }
+
   const canEmail = !!env.BREVO_API_KEY;
   const canPush  = !!(env.VAPID_PRIVATE_KEY && env.VAPID_PUBLIC_KEY);
 

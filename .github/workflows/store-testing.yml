@@ -13,10 +13,60 @@ on:
           - android
           - ios
 
+permissions:
+  contents: read
+
+concurrency:
+  group: store-testing-staging
+  cancel-in-progress: false
+
 jobs:
+  version:
+    name: Reserve staging version
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+      base_version: ${{ steps.version.outputs.base_version }}
+      build_number: ${{ steps.version.outputs.build_number }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+
+      - name: Require testing build from main
+        run: test "$GITHUB_REF" = "refs/heads/main"
+
+      - name: Calculate next staging version
+        id: version
+        run: node scripts/release-version.mjs staging >> "$GITHUB_OUTPUT"
+
+      - name: Reserve staging tag
+        uses: actions/github-script@v9
+        env:
+          TAG_NAME: ${{ steps.version.outputs.tag }}
+        with:
+          script: |
+            const tag = process.env.TAG_NAME;
+            await github.rest.git.createRef({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              ref: `refs/tags/${tag}`,
+              sha: context.sha,
+            });
+            core.info(`Created ${tag}`);
+
   build-submit-android-testing:
     name: Build and submit Android (testing)
     if: ${{ inputs.platform != 'ios' }}
+    needs: version
     permissions:
       contents: read
     uses: ./.github/workflows/store-build-submit.yml
@@ -24,6 +74,8 @@ jobs:
       platform: android
       profile: staging
       runner: self-hosted
+      base_version: ${{ needs.version.outputs.base_version }}
+      version_label: ${{ needs.version.outputs.version }}
     secrets:
       EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
       POSTHOG_CLI_API_KEY: ${{ secrets.POSTHOG_CLI_API_KEY }}
@@ -31,6 +83,7 @@ jobs:
   build-submit-ios-testing:
     name: Build and submit iOS (testing)
     if: ${{ inputs.platform != 'android' }}
+    needs: version
     permissions:
       contents: read
     uses: ./.github/workflows/store-build-submit.yml
@@ -39,6 +92,8 @@ jobs:
       profile: staging
       # xcode-27 image: iOS 27 SDK required by App Store Connect (ITMS-90725).
       runner: xcode-27
+      base_version: ${{ needs.version.outputs.base_version }}
+      version_label: ${{ needs.version.outputs.version }}
     secrets:
       EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
       POSTHOG_CLI_API_KEY: ${{ secrets.POSTHOG_CLI_API_KEY }}

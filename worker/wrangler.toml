@@ -1,4 +1,4 @@
-name                  = "foodie-api"
+name                  = "foodie-api-production"
 main                  = "src/index.ts"
 compatibility_date    = "2024-01-01"
 compatibility_flags   = ["nodejs_compat"]
@@ -28,6 +28,8 @@ FRONTEND_ORIGIN  = "https://foodie.tjm.sk"
 FRONTEND_RP_ID   = "foodie.tjm.sk"
 EMAIL_FROM       = "foodie@tjm.sk"
 EMAIL_FROM_NAME  = "Foodie Team"
+# Routeless bootstrap must not own digest delivery before the hostname moves.
+DIGEST_ENABLED   = "false"
 
 # Secrets — set via CLI, never commit values:
 #   wrangler secret put JWT_SECRET
@@ -50,6 +52,9 @@ EMAIL_FROM_NAME  = "Foodie Team"
 #              wrangler secret put VAPID_PUBLIC_KEY --env staging
 [env.staging]
 name = "foodie-api-staging"
+routes = [
+  { pattern = "foodie-api-staging.tjm.sk", custom_domain = true },
+]
 
 [[env.staging.kv_namespaces]]
 binding = "FOODIE_KV"
@@ -60,20 +65,23 @@ name = "MAGIC_LINK_GATE"
 class_name = "MagicLinkGate"
 
 [env.staging.vars]
-FRONTEND_ORIGIN  = "https://foodie-staging.pages.dev"
-FRONTEND_RP_ID   = "foodie-staging.pages.dev"
+FRONTEND_ORIGIN  = "https://foodie-staging.tjm.sk"
+FRONTEND_RP_ID   = "foodie-staging.tjm.sk"
 EMAIL_FROM       = "foodie@tjm.sk"
 EMAIL_FROM_NAME  = "Foodie Staging"
+DIGEST_ENABLED   = "false"
 
 [env.staging.triggers]
 crons = ["0 * * * *"]
 
 # ── Production environment ─────────────────────────────────────
-# `wrangler deploy --env production` (release.yml). Name is pinned to
-# "foodie-api" so the worker keeps its URL (clients hardcode
-# foodie-api.tjm.sk) and its existing secrets.
+# `wrangler deploy --env production` (release.yml). The custom domain is
+# managed here so foodie-api.tjm.sk cannot silently drift back to staging.
 [env.production]
-name = "foodie-api"
+name = "foodie-api-production"
+routes = [
+  { pattern = "foodie-api.tjm.sk", custom_domain = true },
+]
 
 [[env.production.kv_namespaces]]
 binding = "FOODIE_KV"
@@ -88,6 +96,7 @@ FRONTEND_ORIGIN  = "https://foodie.tjm.sk"
 FRONTEND_RP_ID   = "foodie.tjm.sk"
 EMAIL_FROM       = "foodie@tjm.sk"
 EMAIL_FROM_NAME  = "Foodie Team"
+DIGEST_ENABLED   = "true"
 
 [env.production.triggers]
 crons = ["0 * * * *"]
