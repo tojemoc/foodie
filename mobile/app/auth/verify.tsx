@@ -1,19 +1,34 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Linking from 'expo-linking';
 import { useEffect, useRef, useState } from 'react';
-import { StyleSheet, Text, TextInput, View } from 'react-native';
+import { Platform, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Button } from '../../src/components/Button';
 import { useSession } from '../../src/auth/session';
 import { credentialFromAuthUrl, normalizeMagicCredential } from '../../src/auth/magicCredential';
+import { nativeAppAuthUrl, type NativeMobilePlatform } from '../../src/auth/nativeAppLink';
 import { colors, spacing } from '../../src/theme/colors';
 
 const LAST_EMAIL_KEY = 'foodie_last_magic_email';
 
+function webNativePlatform(): NativeMobilePlatform | null {
+  if (typeof navigator === 'undefined') return null;
+  const ua = navigator.userAgent;
+  if (/android/i.test(ua)) return 'android';
+  if (/iphone|ipad|ipod/i.test(ua)) return 'ios';
+  return null;
+}
+
 export default function VerifyScreen() {
   const { verifyMagicToken } = useSession();
   const router = useRouter();
-  const params = useLocalSearchParams<{ token?: string; magic?: string; t?: string; email?: string }>();
+  const params = useLocalSearchParams<{
+    token?: string;
+    magic?: string;
+    t?: string;
+    email?: string;
+    fallback?: string;
+  }>();
   const paramCredential = [params.token, params.magic, params.t]
     .map((v) => (typeof v === 'string' ? v.trim() : ''))
     .find(Boolean) ?? '';
@@ -23,6 +38,25 @@ export default function VerifyScreen() {
   const [loading, setLoading] = useState(false);
   const verifyingRef = useRef(false);
   const autoTriedRef = useRef<string | null>(null);
+  const appHandoffTriedRef = useRef<string | null>(null);
+  const isWeb = Platform.OS === 'web';
+  const nativePlatform = isWeb ? webNativePlatform() : null;
+
+  function webHandoffUrl(credential: string): string {
+    if (!nativePlatform || typeof window === 'undefined') return '';
+    const fallbackUrl = new URL(window.location.href);
+    fallbackUrl.searchParams.set('fallback', '1');
+    return nativeAppAuthUrl(
+      credential,
+      nativePlatform,
+      nativePlatform === 'android' ? fallbackUrl.toString() : undefined,
+    );
+  }
+
+  function openNativeApp(credential: string) {
+    const url = webHandoffUrl(credential);
+    if (url && typeof window !== 'undefined') window.location.assign(url);
+  }
 
   useEffect(() => {
     void AsyncStorage.getItem(LAST_EMAIL_KEY).then((stored) => {
@@ -73,21 +107,40 @@ export default function VerifyScreen() {
   }
 
   useEffect(() => {
-    if (!paramCredential) return;
+    if (!isWeb || !paramCredential || params.fallback || !nativePlatform) return;
+    if (appHandoffTriedRef.current === paramCredential) return;
+    appHandoffTriedRef.current = paramCredential;
+    const timer = window.setTimeout(() => openNativeApp(paramCredential), 100);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [paramCredential, params.fallback, isWeb, nativePlatform]);
+
+  useEffect(() => {
+    if (isWeb || !paramCredential) return;
     if (autoTriedRef.current === paramCredential) return;
     // Auto-verify deep-link tokens only (passcodes need an email confirmation).
     if (/^\d{6}$/.test(paramCredential)) return;
     autoTriedRef.current = paramCredential;
     void onVerify(paramCredential);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [paramCredential]);
+  }, [paramCredential, isWeb]);
 
   return (
     <View style={styles.screen}>
       <Text style={styles.lead}>
-        Paste the 6-digit passcode from the email (with the same email), the magic-link
-        token, or open foodie://auth/verify so it deep-links into Foodie.
+        Open Foodie on this device, or paste the 6-digit passcode from the email with the
+        same email address.
       </Text>
+      {isWeb && nativePlatform && !!paramCredential && (
+        <Button title="Open Foodie" onPress={() => openNativeApp(paramCredential)} />
+      )}
+      {isWeb && !!paramCredential && !/^\d{6}$/.test(paramCredential) && (
+        <Button
+          title="Continue in this browser"
+          onPress={() => void onVerify()}
+          loading={loading}
+        />
+      )}
       <TextInput
         style={styles.input}
         value={email}

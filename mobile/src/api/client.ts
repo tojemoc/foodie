@@ -61,8 +61,6 @@ export const authMagicSend = (email: string) =>
     ok: boolean;
     code?: string;
     token?: string;
-    deepLink?: string;
-    webUrl?: string;
     emailConfigured?: boolean;
   }>('/auth/magic/send', 'POST', { email });
 
@@ -96,8 +94,21 @@ export interface HouseholdInfo {
   members: { id: string; username: string; email: string }[];
 }
 
+export interface PendingHouseholdLeave {
+  code: string;
+  copy: boolean;
+}
+
+export interface PendingHouseholdDelete {
+  code: string;
+}
+
 export const fetchHousehold = () =>
-  request<{ household: HouseholdInfo | null }>('/household', 'GET');
+  request<{
+    household: HouseholdInfo | null;
+    pendingLeave?: PendingHouseholdLeave | null;
+    pendingDelete?: PendingHouseholdDelete | null;
+  }>('/household', 'GET');
 
 export const createHousehold = () =>
   request<{ household: HouseholdInfo }>('/household/create', 'POST');
@@ -105,8 +116,11 @@ export const createHousehold = () =>
 export const joinHousehold = (code: string) =>
   request<{ household: { code: string; createdBy: string } }>('/household/join', 'POST', { code });
 
-export const leaveHousehold = () =>
-  request<{ ok: boolean }>('/household/leave', 'POST');
+export const leaveHousehold = (copy = true, code?: string) =>
+  request<{ ok: boolean; copy?: boolean }>('/household/leave', 'POST', { copy, code });
+
+export const deleteHousehold = (code?: string) =>
+  request<{ ok: boolean }>('/household/delete', 'POST', { code });
 
 export const fetchItems = () =>
   request<{ items: Item[]; tombstones: Tombstone[] }>('/items', 'GET');

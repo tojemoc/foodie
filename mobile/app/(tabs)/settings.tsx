@@ -9,6 +9,7 @@ import { useSession } from '../../src/auth/session';
 import {
   API_BASE,
   createHousehold,
+  deleteHousehold,
   fetchHousehold,
   fetchPrefs,
   getToken,
@@ -16,9 +17,20 @@ import {
   leaveHousehold,
   updatePrefs,
   type HouseholdInfo,
+  type PendingHouseholdDelete,
+  type PendingHouseholdLeave,
 } from '../../src/api/client';
 import { syncOnOpen, pushToRemote } from '../../src/items/sync';
-import { addItem, getItems, makeItem } from '../../src/items/store';
+import {
+  addItem,
+  clearAccountStorage,
+  getItems,
+  getStorageEditRevision,
+  invalidateInventorySync,
+  makeItem,
+  setItems,
+  setTombstones,
+} from '../../src/items/store';
 import {
   csvImportDedupeKey,
   csvImportStoredItemKey,
@@ -53,8 +65,14 @@ export default function SettingsScreen() {
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState('');
   const [household, setHousehold] = useState<HouseholdInfo | null>(null);
+  const [pendingLeave, setPendingLeave] = useState<PendingHouseholdLeave | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<PendingHouseholdDelete | null>(null);
   const [notificationCleanupFailed, setNotificationCleanupFailed] = useState(false);
   const [joinCode, setJoinCode] = useState('');
+  const [leaveChooserOpen, setLeaveChooserOpen] = useState(false);
+  const [deleteChooserOpen, setDeleteChooserOpen] = useState(false);
+  const leaveHouseholdCode = useRef<string | null>(null);
+  const deleteHouseholdCode = useRef<string | null>(null);
   /** Bumped on every household mutation and refresh — a stale in-flight
    *  /household response is dropped instead of overwriting newer state. */
   const hhGen = useRef(0);
@@ -74,13 +92,19 @@ export default function SettingsScreen() {
     if (!session) {
       setEmailOn(false);
       setHousehold(null);
+      setPendingLeave(null);
+      setPendingDelete(null);
       return;
     }
     const prefs = await fetchPrefs();
     if (gen !== hhGen.current) return;
     if (!prefs.error) setEmailOn(!!prefs.emailDigest);
     const hh = await fetchHousehold();
-    if (!hh.error && gen === hhGen.current) setHousehold(hh.household ?? null);
+    if (!hh.error && gen === hhGen.current) {
+      setHousehold(hh.household ?? null);
+      setPendingLeave(hh.pendingLeave ?? null);
+      setPendingDelete(hh.pendingDelete ?? null);
+    }
   }, [session]);
 
   useEffect(() => {
@@ -151,6 +175,7 @@ export default function SettingsScreen() {
       return;
     }
     hhGen.current += 1;
+    invalidateInventorySync();
     setHousehold(res.household);
     void syncOnOpen();
     setStatus(`Household created — share code ${res.household.code} so others can join.`);
@@ -171,48 +196,112 @@ export default function SettingsScreen() {
     }
     setJoinCode('');
     hhGen.current += 1;
+    invalidateInventorySync();
     await refresh();
     if (sessionRef.current !== sess) return; // recheck after the awaited refresh
     void syncOnOpen();
     setStatus(`Joined household ${code} — inventory is now shared.`);
   }
 
-  async function leaveHouseholdNow(sess: Session | null, token: string | null) {
+  async function leaveHouseholdNow(copy: boolean, code: string | null) {
+    const sess = sessionRef.current;
+    const token = getToken();
     if (!sess || !token || sessionRef.current !== sess || getToken() !== token) {
       setStatus('Sign-in changed — household leave cancelled.');
       return;
     }
+    if (!code) {
+      setStatus('Household changed — refresh and confirm again.');
+      return;
+    }
+    const retryingPendingLeave = pendingLeave?.code === code;
+    const effectiveCopy = retryingPendingLeave ? pendingLeave.copy : copy;
+    setLeaveChooserOpen(false);
     setBusy(true);
     setStatus('');
-    const res = await leaveHousehold();
-    setBusy(false);
-    if (sessionRef.current !== sess) return; // session changed mid-call — drop
-    if (res.error) {
-      setStatus(res.error);
-      return;
+    try {
+      const synced = await syncOnOpen();
+      if (sessionRef.current !== sess || getToken() !== token) {
+        setStatus('Sign-in changed — household leave cancelled.');
+        return;
+      }
+      if (!synced) {
+        setStatus('Sync failed — household leave cancelled so no local changes are lost.');
+        return;
+      }
+      const editBeforeLeave = getStorageEditRevision();
+      const res = await leaveHousehold(effectiveCopy, code);
+      if (sessionRef.current !== sess) return; // session changed mid-call — drop
+      if (res.error) {
+        setStatus(res.error);
+        await refresh().catch(() => {});
+        return;
+      }
+      hhGen.current += 1;
+      invalidateInventorySync();
+      setHousehold(null);
+      setPendingLeave(null);
+      const appliedCopy = res.copy ?? effectiveCopy;
+      if (!appliedCopy && !retryingPendingLeave && getStorageEditRevision() === editBeforeLeave) {
+        setItems([]);
+        setTombstones([]);
+        await clearAccountStorage(sess.userId).catch(() => {});
+      }
+      void syncOnOpen();
+      setStatus(appliedCopy
+        ? 'Left household — shared items were copied to your personal inventory.'
+        : 'Left household — shared items were not copied.');
+    } finally {
+      setBusy(false);
     }
-    hhGen.current += 1;
-    setHousehold(null);
-    void syncOnOpen();
-    setStatus('Left household — back to your personal inventory.');
   }
 
-  function confirmLeaveHousehold() {
+  async function deleteHouseholdNow(code: string | null) {
     const sess = sessionRef.current;
     const token = getToken();
-    const message = 'You keep a copy of the shared items, but new changes stop syncing with the household.';
-    if (Platform.OS === 'web') {
-      if (window.confirm(`Leave household?\n\n${message}`)) void leaveHouseholdNow(sess, token);
+    if (!sess || !token || sessionRef.current !== sess || getToken() !== token) {
+      setStatus('Sign-in changed — household deletion cancelled.');
       return;
     }
-    Alert.alert(
-      'Leave household?',
-      message,
-      [
-        { text: 'Cancel', style: 'cancel' },
-        { text: 'Leave', style: 'destructive', onPress: () => void leaveHouseholdNow(sess, token) },
-      ],
-    );
+    if (!code) {
+      setStatus('Household changed — refresh and confirm again.');
+      return;
+    }
+    setDeleteChooserOpen(false);
+    setLeaveChooserOpen(false);
+    setBusy(true);
+    setStatus('');
+    try {
+      const synced = await syncOnOpen();
+      if (sessionRef.current !== sess || getToken() !== token) {
+        setStatus('Sign-in changed — household deletion cancelled.');
+        return;
+      }
+      if (!synced) {
+        setStatus('Sync failed — household deletion cancelled so no local changes are lost.');
+        return;
+      }
+      const deletedCurrentHousehold = household?.code === code;
+      const res = await deleteHousehold(code ?? undefined);
+      if (sessionRef.current !== sess) return; // session changed mid-call — drop
+      if (res.error) {
+        setStatus(res.error);
+        await refresh().catch(() => {});
+        return;
+      }
+      hhGen.current += 1;
+      if (deletedCurrentHousehold || !household) {
+        invalidateInventorySync();
+        setHousehold(null);
+        void syncOnOpen();
+      } else {
+        await refresh().catch(() => {});
+      }
+      setPendingDelete(null);
+      setStatus(`Household ${code} deleted — every member received a personal copy of its final inventory.`);
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function cleanupDeletedAccountNotifications(): Promise<boolean> {
@@ -412,19 +501,118 @@ export default function SettingsScreen() {
         <>
           <SectionTitle>Household</SectionTitle>
           <Text style={styles.muted}>
-            Members share one inventory. Joining merges your items into the shared
-            list; leaving keeps a copy of what you could see.
+            Members share one inventory. Joining moves your server items into the
+            shared list; when leaving, choose whether to copy shared items back.
           </Text>
-          {household ? (
+          {pendingDelete ? (
+            <>
+              <Text style={styles.body}>
+                Deleting household {pendingDelete.code} did not finish on the server.
+              </Text>
+              <Button
+                title="Retry household deletion"
+                variant="danger"
+                loading={busy}
+                onPress={() => void deleteHouseholdNow(pendingDelete.code)}
+              />
+            </>
+          ) : household ? (
             <>
               <Text style={styles.body}>
                 Code {household.code} · {household.members.map((m) => m.username).join(', ')}
               </Text>
+              {pendingLeave?.code === household.code ? (
+                <>
+                  <Text style={styles.muted}>
+                    Leaving this household did not finish on the server. The saved choice was
+                    {pendingLeave.copy ? ' to copy items back' : ' to leave without copying'}.
+                  </Text>
+                  <Button
+                    title={pendingLeave.copy
+                      ? 'Retry copy items and leave'
+                      : 'Retry leave without copying'}
+                    variant="secondary"
+                    loading={busy}
+                    onPress={() => void leaveHouseholdNow(pendingLeave.copy, pendingLeave.code)}
+                  />
+                </>
+              ) : (
+                <>
+                  <Button
+                    title="Leave household"
+                    variant="secondary"
+                    loading={busy}
+                    onPress={() => {
+                      leaveHouseholdCode.current = household.code;
+                      setDeleteChooserOpen(false);
+                      setLeaveChooserOpen(true);
+                    }}
+                  />
+                  {leaveChooserOpen && (
+                    <View style={styles.choiceBox}>
+                      <Text style={styles.muted}>
+                        Copying gives you a personal snapshot. Without copying, items stay with the
+                        household; if you are the last member, they are deleted with it.
+                      </Text>
+                      <Button
+                        title="Copy items and leave"
+                        variant="secondary"
+                        loading={busy}
+                        onPress={() => void leaveHouseholdNow(true, leaveHouseholdCode.current)}
+                      />
+                      <Button
+                        title="Leave without copying"
+                        variant="danger"
+                        loading={busy}
+                        onPress={() => void leaveHouseholdNow(false, leaveHouseholdCode.current)}
+                      />
+                      <Button title="Cancel" variant="ghost" onPress={() => setLeaveChooserOpen(false)} />
+                    </View>
+                  )}
+                  {session.userId === household.createdBy && (
+                    <>
+                      <Button
+                        title="Delete household"
+                        variant="danger"
+                        loading={busy}
+                        onPress={() => {
+                          deleteHouseholdCode.current = household.code;
+                          setLeaveChooserOpen(false);
+                          setDeleteChooserOpen(true);
+                        }}
+                      />
+                      {deleteChooserOpen && (
+                        <View style={styles.choiceBox}>
+                          <Text style={styles.muted}>
+                            This ends the household for everyone. Every member receives a personal
+                            copy of the final shared inventory before the household is deleted.
+                          </Text>
+                          <Button
+                            title="Copy items to members and delete"
+                            variant="danger"
+                            loading={busy}
+                            onPress={() => void deleteHouseholdNow(deleteHouseholdCode.current)}
+                          />
+                          <Button title="Cancel" variant="ghost" onPress={() => setDeleteChooserOpen(false)} />
+                        </View>
+                      )}
+                    </>
+                  )}
+                </>
+              )}
+            </>
+          ) : pendingLeave ? (
+            <>
+              <Text style={styles.body}>
+                Leaving household {pendingLeave.code} did not finish on the server.
+              </Text>
               <Button
-                title="Leave household"
+                title={pendingLeave.copy
+                  ? 'Retry copy items and leave'
+                  : 'Retry leave without copying'}
                 variant="secondary"
                 loading={busy}
-                onPress={confirmLeaveHousehold}
+                onPress={() => void leaveHouseholdNow(pendingLeave.copy, pendingLeave.code)}
               />
             </>
           ) : (
@@ -548,6 +736,14 @@ const styles = StyleSheet.create({
     paddingVertical: 12,
   },
   joinRow: { flexDirection: 'row', gap: spacing.sm, alignItems: 'center' },
+  choiceBox: {
+    gap: spacing.sm,
+    backgroundColor: colors.bgElevated,
+    borderColor: colors.border,
+    borderRadius: 12,
+    borderWidth: 1,
+    padding: spacing.md,
+  },
   joinInput: { flex: 1 },
   status: { color: colors.fresh, lineHeight: 20 },
   mono: {

@@ -7,7 +7,13 @@ import { verifyToken }               from './auth/jwt.js';
 import { getItems, setItems, getCardsLegacy, setCardsLegacy } from './items.js';
 import { getVapidPublicKey, pushSubscribe, pushUnsubscribe } from './push.js';
 import { getPrefs, putPrefs }        from './prefs.js';
-import { getHouseholdInfo, createHousehold, joinHousehold, leaveHousehold } from './household.js';
+import {
+  getHouseholdInfo,
+  createHousehold,
+  joinHousehold,
+  leaveHousehold,
+  deleteHouseholdByCreator,
+} from './household.js';
 import { getUser }                   from './lib/kv.js';
 import { runExpiryDigest }           from './scheduled/expiry-digest.js';
 
@@ -76,6 +82,7 @@ export default {
       else if (pathname === '/household/create' && request.method === 'POST') response = await createHousehold(request, env);
       else if (pathname === '/household/join'  && request.method === 'POST') response = await joinHousehold(request, env);
       else if (pathname === '/household/leave' && request.method === 'POST') response = await leaveHousehold(request, env);
+      else if (pathname === '/household/delete' && request.method === 'POST') response = await deleteHouseholdByCreator(request, env);
 
       else response = jsonResponse({ error: 'Not found' }, 404, env);
 

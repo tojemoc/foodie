@@ -7,6 +7,14 @@ export interface User {
   createdAt: string;
   /** Join code of the shared household inventory this user currently sees. */
   household?: string;
+  /** Unique generation for the current household membership. */
+  householdGeneration?: string;
+  /** Household code → successful copy-back metadata; legacy values are bare timestamps. */
+  householdCopybacks?: Record<string, string | {
+    at: string;
+    itemIds: string[];
+    itemAts?: Record<string, string>;
+  }>;
 }
 
 /** Shared inventory group (`household:{code}`) — members read/write one items list.
@@ -100,6 +108,12 @@ export interface Tombstone {
   restoredAt?: string;
   /** "Delete forever" — snapshot stripped; outranks snapshot copies on merge. */
   purged?:   boolean;
+  /** Leave-without-copy suppression marker; obsolete after a copy-back restores that item. */
+  householdLeave?: boolean;
+  /** Household whose leave transition created the suppression marker. */
+  householdCode?: string;
+  /** Newest item version suppressed by a household-leave marker. */
+  itemUpdatedAt?: string;
 }
 
 // ── Worker env bindings ───────────────────────────────────────────────────────

@@ -4,11 +4,28 @@ module.exports = ({ config }) => {
     ? 'foodie-staging.pages.dev'
     : 'foodie.tjm.sk';
 
+  const authAppLink = {
+    action: 'VIEW',
+    autoVerify: true,
+    data: [
+      {
+        scheme: 'https',
+        host: universalLinkHost,
+        pathPrefix: '/auth/verify',
+      },
+    ],
+    category: ['BROWSABLE', 'DEFAULT'],
+  };
+
   return {
     ...config,
     ios: {
       ...config.ios,
       associatedDomains: [`applinks:${universalLinkHost}`],
+    },
+    android: {
+      ...config.android,
+      intentFilters: [...(config.android?.intentFilters ?? []), authAppLink],
     },
   };
 };

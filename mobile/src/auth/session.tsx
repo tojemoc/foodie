@@ -31,7 +31,7 @@ interface AuthContextValue {
   guestMode: boolean;
   sendMagicLink: (
     email: string,
-  ) => Promise<{ ok: boolean; error?: string; code?: string; deepLink?: string }>;
+  ) => Promise<{ ok: boolean; error?: string; code?: string }>;
   verifyMagicToken: (token: string, email?: string) => Promise<{ ok: boolean; error?: string }>;
   deleteAccount: () => Promise<{ ok: boolean; error?: string; warning?: string }>;
   signOut: () => Promise<void>;
@@ -152,7 +152,6 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     return {
       ok: true as const,
       code: typeof res.code === 'string' ? res.code : undefined,
-      deepLink: typeof res.deepLink === 'string' ? res.deepLink : undefined,
     };
   }, []);
 

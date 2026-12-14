@@ -14,8 +14,10 @@ export type StorageNamespace =
   | { kind: 'account'; userId: string };
 
 let _namespace: StorageNamespace = { kind: 'anonymous' };
-/** Bumped on every namespace switch; async load/sync discard stale generations. */
+/** Account/namespace ownership — rollback logic must key off this only. */
 let _generation = 0;
+/** Bumped by namespace switches and household ownership transitions; async syncs discard stale generations. */
+let _syncGeneration = 0;
 let _items: Item[] = [];
 let _tombstones: Tombstone[] = [];
 const listeners = new Set<() => void>();
@@ -33,9 +35,12 @@ function tombstoneKey(ns: StorageNamespace): string {
 /** Bumped on every publish — loadFromStorage() uses it to avoid replacing
  *  in-memory state that changed while its reads were in flight. */
 let _mutations = 0;
+/** Bumped only by user edits, not by sync/storage publication. */
+let _editMutations = 0;
 
-function notify(): void {
+function notify(edit = false): void {
   _mutations += 1;
+  if (edit) _editMutations += 1;
   for (const l of listeners) l();
 }
 
@@ -49,7 +54,16 @@ export function getStorageNamespace(): StorageNamespace {
 }
 
 export function getStorageGeneration(): number {
-  return _generation;
+  return _syncGeneration;
+}
+
+export function getStorageEditRevision(): number {
+  return _editMutations;
+}
+
+/** Invalidate in-flight syncs after a server-side inventory ownership change. */
+export function invalidateInventorySync(): void {
+  _syncGeneration += 1;
 }
 
 /**
@@ -61,6 +75,7 @@ export async function selectStorageNamespace(ns: StorageNamespace): Promise<void
   _items = [];
   _tombstones = [];
   _generation += 1;
+  _syncGeneration += 1;
 }
 
 export function getItems(): Item[] {
@@ -86,13 +101,13 @@ export function setTombstones(tombstones: Tombstone[]): void {
 export function addItem(item: Item): void {
   _items = [item, ..._items];
   void persistItems();
-  notify();
+  notify(true);
 }
 
 export function updateItem(updated: Item): void {
   _items = _items.map((c) => (c.id === updated.id ? updated : c));
   void persistItems();
-  notify();
+  notify(true);
 }
 
 export function removeItem(id: string): void {
@@ -100,7 +115,7 @@ export function removeItem(id: string): void {
   _items = _items.filter((c) => c.id !== id);
   addTombstone(id, victim);
   void persistItems();
-  notify();
+  notify(true);
 }
 
 function addTombstone(id: string, item?: Item): void {
@@ -152,7 +167,7 @@ export async function restoreTombstone(id: string): Promise<boolean> {
   // the next account's data into this namespace after a mid-flight switch.
   const itemsJson = JSON.stringify(_items);
   const tombstonesJson = JSON.stringify(_tombstones);
-  notify();
+  notify(true);
   try {
     // Writes go to the namespace captured above, and commit to memory first —
     // a concurrent inventory change during the await builds on this state
@@ -175,7 +190,7 @@ export async function restoreTombstone(id: string): Promise<boolean> {
           ? { ...x, restoredAt: t.restoredAt }
           : x,
       );
-      notify();
+      notify(true);
     }
     throw e;
   }
@@ -188,7 +203,7 @@ export function purgeTombstone(id: string): void {
     t.id === id ? { id: t.id, deletedAt: t.deletedAt, purged: true } : t,
   );
   void persistTombstones();
-  notify();
+  notify(true);
 }
 
 export async function clearAccountStorage(userId: string): Promise<void> {

@@ -3,6 +3,7 @@ import { mergeItems } from './merge';
 import {
   getItems,
   getStorageGeneration,
+  getStorageEditRevision,
   getTombstones,
   setItems,
   setTombstones,
@@ -30,13 +31,13 @@ function setStatus(status: SyncStatus, message?: string): void {
   for (const l of statusListeners) l(status, message);
 }
 
-export async function syncOnOpen(): Promise<void> {
+export async function syncOnOpen(): Promise<boolean> {
   const gen = getStorageGeneration();
   setStatus('syncing', 'Syncing…');
   try {
     const { items: remoteItems, tombstones: remoteTombstones, error } = await fetchItems();
     if (error) throw new Error(error);
-    if (gen !== getStorageGeneration()) return;
+    if (gen !== getStorageGeneration()) return false;
 
     const { items, tombstones } = mergeItems(
       getItems(),
@@ -45,7 +46,7 @@ export async function syncOnOpen(): Promise<void> {
       remoteTombstones ?? [],
     );
 
-    if (gen !== getStorageGeneration()) return;
+    if (gen !== getStorageGeneration()) return false;
 
     setItems(items);
     setTombstones(tombstones);
@@ -55,33 +56,47 @@ export async function syncOnOpen(): Promise<void> {
       JSON.stringify(tombstones) !== JSON.stringify(remoteTombstones ?? []);
 
     if (itemsChanged || tombstonesChanged) {
-      await pushToRemote(gen);
-    } else if (gen === getStorageGeneration()) {
+      return pushToRemote(gen);
+    }
+    if (gen === getStorageGeneration()) {
       setStatus('synced', 'Synced');
+      return true;
     }
   } catch {
     if (gen === getStorageGeneration()) {
       setStatus('offline', 'Offline — local inventory');
     }
   }
+  return false;
 }
 
-export async function pushToRemote(expectedGen?: number): Promise<void> {
+export async function pushToRemote(expectedGen?: number): Promise<boolean> {
   const gen = expectedGen ?? getStorageGeneration();
-  if (gen !== getStorageGeneration()) return;
+  if (gen !== getStorageGeneration()) return false;
 
   setStatus('syncing', 'Saving…');
   try {
     const items = getItems();
     const tombstones = getTombstones();
-    if (gen !== getStorageGeneration()) return;
+    const editRevision = getStorageEditRevision();
+    if (gen !== getStorageGeneration()) return false;
 
     const { error } = await pushItems(items, tombstones);
     if (error) throw new Error(error);
-    if (gen === getStorageGeneration()) setStatus('synced', 'Synced');
+    if (gen !== getStorageGeneration()) return false;
+    // A successful upload covered only the snapshot above. Edits made while it
+    // was in flight still need another sync, so destructive callers must not
+    // treat this as a clean preflight.
+    if (editRevision !== getStorageEditRevision()) {
+      setStatus('error', 'Newer local changes need another sync');
+      return false;
+    }
+    setStatus('synced', 'Synced');
+    return true;
   } catch {
     if (gen === getStorageGeneration()) {
       setStatus('error', 'Sync failed — changes kept locally');
     }
   }
+  return false;
 }

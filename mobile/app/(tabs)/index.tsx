@@ -50,7 +50,7 @@ export default function InventoryScreen() {
   useEffect(() => {
     if (params.placement) setPlace(params.placement);
   }, [params.placement]);
-  // Magic-link emails land on /?magic=… — hand the credential to /auth/verify.
+  // Legacy magic-link emails land on /?magic=… — hand the credential to /auth/verify.
   useEffect(() => {
     const cred = [params.magic, params.token, params.t]
       .find((v) => typeof v === 'string' && v.trim());

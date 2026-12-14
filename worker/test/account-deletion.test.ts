@@ -54,6 +54,59 @@ const user: User = {
 };
 
 describe('deleteAccountData', () => {
+  it('aborts incomplete creator teardown instead of leaving a household fenced', async () => {
+    const kv = new MemoryKV();
+    seed(kv, 'user:u1', { ...user, household: 'ABC123' });
+    seed(kv, 'email:jakub@example.com', 'u1');
+    seed(kv, 'user:u2', {
+      id: 'u2',
+      username: 'member',
+      email: 'member@example.com',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      household: 'ABC123',
+    });
+    seed(kv, 'household:ABC123', { code: 'ABC123', createdBy: 'u1' });
+    seed(kv, 'hhmember:ABC123:u1', '1');
+    seed(kv, 'hhmember:ABC123:u2', '1');
+    seed(kv, 'hhdeleting:ABC123', '1');
+    seed(kv, 'deletehouseholdcleanup:u1', {
+      code: 'ABC123',
+      createdBy: 'u1',
+      memberIds: ['u1', 'u2'],
+      membersCaptured: true,
+    });
+
+    await deleteAccountData(envWith(kv), { ...user, household: 'ABC123' });
+
+    assert.equal(kv.data.has('hhdeleting:ABC123'), false);
+    assert.equal(kv.data.has('deletehouseholdcleanup:u1'), false);
+    assert.equal(kv.data.has('household:ABC123'), true);
+    assert.equal(kv.data.has('hhmember:ABC123:u2'), true);
+  });
+
+  it('removes an owned teardown marker even before its cleanup journal exists', async () => {
+    const kv = new MemoryKV();
+    seed(kv, 'user:u1', { ...user, household: 'ABC123' });
+    seed(kv, 'email:jakub@example.com', 'u1');
+    seed(kv, 'user:u2', {
+      id: 'u2',
+      username: 'member',
+      email: 'member@example.com',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      household: 'ABC123',
+    });
+    seed(kv, 'household:ABC123', { code: 'ABC123', createdBy: 'u1' });
+    seed(kv, 'hhmember:ABC123:u1', '1');
+    seed(kv, 'hhmember:ABC123:u2', '1');
+    seed(kv, 'hhdeleting:ABC123', 'u1');
+
+    await deleteAccountData(envWith(kv), { ...user, household: 'ABC123' });
+
+    assert.equal(kv.data.has('hhdeleting:ABC123'), false);
+    assert.equal(kv.data.has('household:ABC123'), true);
+    assert.equal(kv.data.has('hhmember:ABC123:u2'), true);
+  });
+
   it('erases personal, auth, push, and sole-household records', async () => {
     const kv = new MemoryKV();
     seed(kv, 'user:u1', user);
@@ -64,6 +117,7 @@ describe('deleteAccountData', () => {
     seed(kv, 'prefs:u1', {});
     seed(kv, 'digeststamp:u1', {});
     seed(kv, 'pushsub:u1:abc', {});
+    seed(kv, 'hhimported:u1:ABC123:milk:2026-01-01T00%3A00%3A00Z', '1');
     seed(kv, 'cred:own', { userId: 'u1' });
     seed(kv, 'cred:other', { userId: 'u2' });
     seed(kv, 'challenge:own-id', { userId: 'u1' });
@@ -90,6 +144,7 @@ describe('deleteAccountData', () => {
       'prefs:u1',
       'digeststamp:u1',
       'pushsub:u1:abc',
+      'hhimported:u1:ABC123:milk:2026-01-01T00%3A00%3A00Z',
       'cred:own',
       'challenge:own-id',
       'challenge:own-email',
@@ -144,6 +199,49 @@ describe('deleteAccountData', () => {
 
 
 
+  it('does not rerun a completed teardown scan on later deletion retries', async () => {
+    class CountingKV extends MemoryKV {
+      teardownLists = 0;
+      override async list(options: { prefix: string; cursor?: string; limit?: number }) {
+        if (options.prefix === 'hhdeleting:') this.teardownLists += 1;
+        return super.list(options);
+      }
+    }
+    const kv = new CountingKV();
+    seed(kv, 'user:u1', user);
+    seed(kv, 'email:jakub@example.com', 'u1');
+    for (let i = 0; i < 101; i++) seed(kv, `hhdeleting:H${i}`, i === 0 ? 'u1' : 'u2');
+    for (let i = 0; i < 101; i++) seed(kv, `cred:c${i}`, { userId: 'u2' });
+
+    await assert.rejects(deleteAccountData(envWith(kv), user), /incomplete/i);
+    await assert.rejects(deleteAccountData(envWith(kv), user), /incomplete/i);
+    await deleteAccountData(envWith(kv), user);
+
+    assert.equal(kv.teardownLists, 2);
+    assert.equal(kv.data.has('deletescan:hhdeleting:u1'), false);
+    assert.equal(kv.data.has('hhdeleting:H0'), false);
+    assert.equal(kv.data.has('hhdeleting:H1'), true);
+  });
+
+  it('clears completed teardown scan progress when deletion rolls back', async () => {
+    class CleanupFailureKV extends MemoryKV {
+      override async put(key: string, value: string) {
+        if (key === 'deletehouseholds:u1') throw new Error('cleanup write failed');
+        return super.put(key, value);
+      }
+    }
+    const kv = new CleanupFailureKV();
+    seed(kv, 'user:u1', { ...user, household: 'ABC123' });
+    seed(kv, 'email:jakub@example.com', 'u1');
+    seed(kv, 'hhdeleting:ABC123', 'u1');
+
+    await assert.rejects(deleteAccountData(envWith(kv), { ...user, household: 'ABC123' }), /cleanup write failed/);
+
+    assert.equal(kv.data.has('userwritefence:u1'), false);
+    assert.equal(kv.data.has('deletescan:hhdeleting:u1'), false);
+    assert.equal(kv.data.has('hhdeleting:ABC123'), false);
+  });
+
   it('resumes bounded credential scans across deletion retries', async () => {
     const kv = new MemoryKV();
     seed(kv, 'user:u1', user);
@@ -189,6 +287,25 @@ describe('deleteAccountData', () => {
 
     assert.equal(kv.data.has('items:u1'), false);
     assert.equal(kv.data.has('prefs:u1'), false);
+  });
+
+  it('undoes a checkpoint write that lands after account deletion is fenced', async () => {
+    class FencingKV extends MemoryKV {
+      override async put(key: string, value: string) {
+        if (key.startsWith('hhimported:u1:')) this.data.set('userwritefence:u1', '1');
+        return super.put(key, value);
+      }
+    }
+    const kv = new FencingKV();
+    seed(kv, 'items:u1', [{ id: 'milk', updatedAt: '2026-01-01T00:00:00Z' }]);
+    const env = envWith(kv);
+
+    await assert.rejects(
+      () => copyInventory(env, 'u1', 'hh:ABC123', 'u1'),
+      /Account was deleted/,
+    );
+    const checkpointKeys = [...kv.data.keys()].filter((key) => key.startsWith('hhimported:u1:'));
+    assert.deepEqual(checkpointKeys, []);
   });
 
   it('keeps normal inventory saves available for active accounts', async () => {
@@ -239,6 +356,14 @@ describe('deleteAccountData', () => {
       override async put(key: string, value: string) {
         if (key === 'items:u1') {
           this.personalItemWrites++;
+          if (this.personalItemWrites === 1) {
+            const result = await super.put(key, value);
+            seed(this, 'items:hh:ABC123', [
+              { id: 'shared', updatedAt: '2026-01-01T00:00:00Z' },
+              { id: 'late-shared', updatedAt: '2026-01-02T00:00:00Z' },
+            ]);
+            return result;
+          }
           if (this.fail && this.personalItemWrites === 2) {
             throw new Error('temporary KV failure');
           }
@@ -251,7 +376,7 @@ describe('deleteAccountData', () => {
     seed(kv, 'user:u1', householdUser);
     seed(kv, 'household:ABC123', { code: 'ABC123', createdBy: 'u1' });
     seed(kv, 'hhmember:ABC123:u1', '1');
-    seed(kv, 'items:hh:ABC123', []);
+    seed(kv, 'items:hh:ABC123', [{ id: 'shared', updatedAt: '2026-01-01T00:00:00Z' }]);
     const env = envWith(kv);
     const token = await issueToken('u1', env);
     const leave = () => leaveHousehold(new Request('https://worker.test/household/leave', {
@@ -314,6 +439,38 @@ describe('deleteAccountData', () => {
     assert.equal(kv.data.has('email:jakub@example.com'), false);
     assert.equal(JSON.parse(kv.data.get('userdeletion:u1') ?? '{}').state, 'deleted');
   }, { timeout: 3000 });
+
+  it('keeps post-marker checkpoint scan failures pending and resumable', async () => {
+    class ScanFailingKV extends MemoryKV {
+      fail = true;
+      override async list(options: { prefix: string; cursor?: string; limit?: number }) {
+        if (this.fail && options.prefix === 'hhimported:u1:' && this.data.has('userdeletion:u1')) {
+          throw new Error('temporary scan failure');
+        }
+        return super.list(options);
+      }
+    }
+    const kv = new ScanFailingKV();
+    seed(kv, 'user:u1', user);
+    seed(kv, 'email:jakub@example.com', 'u1');
+    seed(kv, 'hhimported:u1:ABC123:#batch:one', [{
+      id: 'milk',
+      updatedAt: '2026-01-01T00:00:00Z',
+      generation: 'g1',
+    }]);
+    const env = envWith(kv);
+
+    await assert.rejects(() => deleteAccountData(env, user), /needs another retry/);
+    assert.equal(kv.data.has('userdeletion:u1'), true);
+    assert.equal(kv.data.has('userwritefence:u1'), true);
+    assert.equal(kv.data.has('user:u1'), true);
+
+    kv.fail = false;
+    await deleteAccountData(env, user);
+    assert.equal(kv.data.has('hhimported:u1:ABC123:#batch:one'), false);
+    assert.equal(kv.data.has('user:u1'), false);
+    assert.equal(kv.data.has('email:jakub@example.com'), false);
+  });
 
   it('keeps shared inventory when another household member remains', async () => {
     const kv = new MemoryKV();
