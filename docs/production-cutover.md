@@ -71,7 +71,7 @@ The script uses `CLOUDFLARE_API_TOKEN` when present, otherwise the local `wrangl
    (cd worker && npx wrangler deploy --env staging --var MAINTENANCE_MODE:1 --domain foodie-api.tjm.sk)
    ```
 
-   The extra `--domain` is required for this one deploy because Wrangler reconciles custom domains with the deploy target list; without it, the staging deploy can detach `foodie-api.tjm.sk` before production is ready. Wait at least 60 seconds for deployment propagation and in-flight requests, then verify `https://foodie-api.tjm.sk/auth/me` returns 503. This is the write freeze that prevents inventory changes being lost between the KV copy and the hostname move.
+   The extra `--domain` is required for this one deploy because Wrangler reconciles custom domains with the deploy target list; without it, the staging deploy can detach `foodie-api.tjm.sk` before production is ready. Wait at least 60 seconds for deployment propagation and in-flight requests, then verify `https://foodie-api.tjm.sk/auth/me` returns 503. This is the write freeze that prevents inventory changes being lost between the KV copy and the hostname move. If the cutover is aborted before the hostname moves, restore service without maintenance mode but with the production hostname retained: `(cd worker && npx wrangler deploy --env staging --domain foodie-api.tjm.sk --var FRONTEND_ORIGIN:https://foodie.tjm.sk --var FRONTEND_RP_ID:foodie.tjm.sk)`.
 
 6. Copy staging KV into production KV, create the production Worker without moving the API hostname, and immediately move the hostname:
 
