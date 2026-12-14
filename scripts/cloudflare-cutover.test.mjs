@@ -76,9 +76,16 @@ test('reconciles only tracked migration writes while preserving untouched produc
 });
 
 test('treats nearly expired baseline keys as absent during reconciliation', () => {
-  const baseline = [{ key: 'userwritefence:u1', value: '1', expiration: 1104 }];
-  const current = [{ key: 'userwritefence:u1', value: 'copied', expiration: 1104 }];
+  const baseline = [{ key: 'userwritefence:u1', value: '1', expiration: 1199 }];
+  const current = [{ key: 'userwritefence:u1', value: 'copied', expiration: 1199 }];
   const plan = reconciliationPlan(baseline, current, 1100, ['userwritefence:u1']);
   assert.deepEqual(plan.writes, []);
   assert.deepEqual(plan.deletes, ['userwritefence:u1']);
+});
+
+test('restores baseline keys with more than the copy safety margin remaining', () => {
+  const baseline = [{ key: 'userwritefence:u1', value: '1', expiration: 1221 }];
+  const plan = reconciliationPlan(baseline, [], 1100, ['userwritefence:u1']);
+  assert.deepEqual(plan.writes, baseline);
+  assert.deepEqual(plan.deletes, []);
 });

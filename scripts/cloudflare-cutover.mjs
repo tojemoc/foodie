@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -16,6 +17,7 @@ const WORKER_DOMAINS = [
   ['foodie-api.tjm.sk', 'foodie-api-production'],
   ['foodie-api-staging.tjm.sk', 'foodie-api-staging'],
 ];
+const COPY_TTL_MARGIN_SECONDS = 120;
 
 class OperationalError extends Error {}
 
@@ -206,7 +208,7 @@ export function reconciliationPlan(baselineEntries, currentEntries, nowSeconds, 
   const restorableBaseline = new Map();
   for (const entry of baselineEntries) {
     if (!shouldCopyKvKey(entry.key)) continue;
-    if (entry.expiration && entry.expiration <= nowSeconds + 5) continue;
+    if (!hasMinimumTtl(entry.expiration, nowSeconds, COPY_TTL_MARGIN_SECONDS)) continue;
     restorableBaseline.set(entry.key, copyableEntry(entry));
   }
 
@@ -337,7 +339,7 @@ async function copyKv(yes) {
   for (let index = 0; index < entries.length; index += 500) {
     const now = Math.floor(Date.now() / 1000);
     const batch = entries.slice(index, index + 500).filter(({ expiration }) => {
-      if (hasMinimumTtl(expiration, now)) return true;
+      if (hasMinimumTtl(expiration, now, COPY_TTL_MARGIN_SECONDS)) return true;
       skippedExpiring++;
       return false;
     });
@@ -358,7 +360,7 @@ async function copyKv(yes) {
 
   writeMigrationState({ ...state, status: 'complete' });
   const skipped = skippedTransient + skippedExpiring;
-  console.log(`Copied ${written}/${entries.length} staging keys into production KV.${skipped ? ` Skipped ${skippedTransient} transient auth keys and ${skippedExpiring} keys with less than 60 seconds remaining.` : ''}`);
+  console.log(`Copied ${written}/${entries.length} staging keys into production KV.${skipped ? ` Skipped ${skippedTransient} transient auth keys and ${skippedExpiring} keys with less than two minutes remaining.` : ''}`);
 }
 
 async function listPagesProjects() {
@@ -480,11 +482,42 @@ async function rebindPagesDomain(hostname, targetProject) {
 }
 
 async function assertPagesDnsAccess() {
+  let zone;
   try {
-    const zone = await zoneId();
-    await cf('GET', `/zones/${zone}/dns_records?per_page=1`);
+    zone = await zoneId();
   } catch {
-    throw new OperationalError(`Pages rebinding requires a CLOUDFLARE_API_TOKEN with Zone DNS Read/Write for ${ZONE_NAME}`);
+    throw new OperationalError(`Pages rebinding requires a CLOUDFLARE_API_TOKEN with Zone Read and DNS Edit for ${ZONE_NAME}`);
+  }
+
+  const probeName = `_foodie-cutover-preflight-${randomUUID()}.${ZONE_NAME}`;
+  let probeId;
+  try {
+    const created = await cf('POST', `/zones/${zone}/dns_records`, {
+      type: 'TXT',
+      name: probeName,
+      content: 'cutover-preflight',
+      ttl: 120,
+    });
+    probeId = created?.id;
+  } catch {
+    throw new OperationalError(`Pages rebinding requires a CLOUDFLARE_API_TOKEN with DNS Edit for ${ZONE_NAME}; the temporary TXT write probe failed`);
+  }
+  if (!probeId) throw new OperationalError('Cloudflare DNS write probe did not return a record id');
+  try {
+    await cf('DELETE', `/zones/${zone}/dns_records/${probeId}`);
+  } catch {
+    throw new OperationalError(`Cloudflare DNS write probe created ${probeName} but could not delete it; remove that TXT record manually before rerunning the cutover`);
+  }
+}
+
+async function assertPagesDnsConflicts() {
+  const zone = await zoneId();
+  for (const [hostname] of PAGES_DOMAINS) {
+    const records = await cf('GET', `/zones/${zone}/dns_records?name=${encodeURIComponent(hostname)}`);
+    const conflicts = records.filter((record) => record.type !== 'CNAME');
+    if (conflicts.length) {
+      throw new OperationalError(`${hostname} has non-CNAME DNS records (${conflicts.map((record) => record.type).join(', ')}); remove or move them manually before cutover`);
+    }
   }
 }
 
@@ -520,15 +553,21 @@ async function rebindWorkerDomains(yes) {
   for (const [hostname, service] of WORKER_DOMAINS) await rebindWorkerDomain(hostname, service);
 }
 
-async function rebindPagesDomains(yes) {
+async function rebindPagesDomains(yes, preflight = true) {
   if (!yes) throw new OperationalError('rebind-pages briefly moves live hostnames; rerun with --yes during the cutover window');
-  await assertPagesDnsAccess();
+  if (preflight) {
+    await assertPagesDnsAccess();
+    await assertPagesDnsConflicts();
+  }
   for (const [hostname, project] of PAGES_DOMAINS) await rebindPagesDomain(hostname, project);
 }
 
 async function rebindDomains(yes) {
+  if (!yes) throw new OperationalError('rebind-domains briefly moves live hostnames; rerun with --yes during the cutover window');
+  await assertPagesDnsAccess();
+  await assertPagesDnsConflicts();
   await rebindWorkerDomains(yes);
-  await rebindPagesDomains(yes);
+  await rebindPagesDomains(yes, false);
 }
 
 async function status() {
