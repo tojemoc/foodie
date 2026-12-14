@@ -1,10 +1,11 @@
 import { StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors } from '../theme/colors';
+import { isStagingEnvironment } from '../environment';
 
 export function EnvironmentBanner() {
   const insets = useSafeAreaInsets();
-  if (process.env.EXPO_PUBLIC_APP_ENV !== 'staging') return null;
+  if (!isStagingEnvironment()) return null;
 
   const label = process.env.EXPO_PUBLIC_APP_VERSION_LABEL;
   return (

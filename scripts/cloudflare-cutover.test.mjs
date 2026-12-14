@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { hasMinimumTtl, redactDiagnosticPath, shouldCopyKvKey } from './cloudflare-cutover.mjs';
+import { copySnapshotEqual, hasMinimumTtl, redactDiagnosticPath, shouldCopyKvKey } from './cloudflare-cutover.mjs';
 
 test('copies persistent account and inventory keys', () => {
   for (const key of ['user:u1', 'email:a@example.com', 'prefs:u1', 'items:u1', 'household:ABC', 'pushsub:u1:abc']) {
@@ -26,4 +26,25 @@ test('requires more than sixty seconds of remaining KV TTL', () => {
   assert.equal(hasMinimumTtl(1061, 1000), true);
   assert.equal(hasMinimumTtl(1060, 1000), false);
   assert.equal(hasMinimumTtl(1000, 1000), false);
+});
+
+test('compares only persistent snapshot entries independent of order and metadata key order', () => {
+  const before = [
+    { key: 'magiclink:token', value: 'transient' },
+    { key: 'user:u1', value: '{"id":"u1"}', metadata: { b: 2, a: 1 } },
+    { key: 'items:u1', value: '[]' },
+  ];
+  const after = [
+    { key: 'items:u1', value: '[]' },
+    { key: 'user:u1', value: '{"id":"u1"}', metadata: { a: 1, b: 2 } },
+    { key: 'magiclink:token', value: 'changed-transient' },
+  ];
+  assert.equal(copySnapshotEqual(before, after), true);
+});
+
+test('detects persistent writes during the KV copy', () => {
+  const before = [{ key: 'items:u1', value: '[]' }];
+  assert.equal(copySnapshotEqual(before, [{ key: 'items:u1', value: '[{"id":"late"}]' }]), false);
+  assert.equal(copySnapshotEqual(before, []), false);
+  assert.equal(copySnapshotEqual(before, [...before, { key: 'prefs:u2', value: '{}' }]), false);
 });

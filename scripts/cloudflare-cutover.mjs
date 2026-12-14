@@ -142,6 +142,22 @@ export function hasMinimumTtl(expiration, nowSeconds, minimumSeconds = 60) {
   return !expiration || expiration > nowSeconds + minimumSeconds;
 }
 
+function stableStringify(value) {
+  if (Array.isArray(value)) return `[${value.map(stableStringify).join(',')}]`;
+  if (value && typeof value === 'object') {
+    return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${stableStringify(value[key])}`).join(',')}}`;
+  }
+  return JSON.stringify(value);
+}
+
+export function copySnapshotEqual(beforeEntries, afterEntries) {
+  const normalize = (entries) => entries
+    .filter(({ key }) => shouldCopyKvKey(key))
+    .map(({ key, value, expiration, metadata }) => ({ key, value, expiration, metadata }))
+    .sort((a, b) => a.key.localeCompare(b.key));
+  return stableStringify(normalize(beforeEntries)) === stableStringify(normalize(afterEntries));
+}
+
 async function assertMaintenanceMode() {
   let response;
   try {
@@ -190,6 +206,13 @@ async function copyKv(yes) {
     unsuccessful.push(...(result.unsuccessful_keys ?? []));
   }
   if (unsuccessful.length) throw new OperationalError(`KV copy incomplete for ${unsuccessful.length} keys; rerun copy-kv after checking the backups`);
+
+  console.log('Verifying the staging snapshot remained frozen during the copy...');
+  const verification = await exportKv(STAGING_KV);
+  if (!copySnapshotEqual(stagingBackup.backup.entries, verification.entries)) {
+    throw new OperationalError('Staging KV changed during the copy; production was not promoted. Investigate the write freeze, then rerun copy-kv before deploying production.');
+  }
+
   const skipped = skippedTransient + skippedExpiring;
   console.log(`Copied ${written}/${entries.length} staging keys into production KV.${skipped ? ` Skipped ${skippedTransient} transient auth keys and ${skippedExpiring} keys with less than 60 seconds remaining.` : ''}`);
 }

@@ -77,7 +77,7 @@ function gitTags() {
       .map((line) => line.trim())
       .filter(Boolean);
   } catch {
-    return [];
+    throw new Error('Could not list git tags; fetch the repository tags before calculating a release version');
   }
 }
 

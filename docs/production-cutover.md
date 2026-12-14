@@ -30,7 +30,7 @@ gh run list --workflow "Deploy to Staging" --status in_progress
 gh run list --workflow "Deploy to Staging" --status queued
 ```
 
-If either list has a run, cancel it before it reaches its deploy step (`gh run cancel <run-id>`) or wait for it to finish completely (`gh run watch <run-id>`). Do not begin while any staging deployment is active, and keep the workflow disabled until step 10; disabling it does not stop runs that are already queued or in progress.
+If either list has a run, cancel it before it reaches its deploy step (`gh run cancel <run-id>`) or wait for it to finish completely (`gh run watch <run-id>`). Do not begin while any staging deployment is active, and keep the workflow disabled until step 11; disabling it does not stop runs that are already queued or in progress. The pause must span the merge as well as the hostname move, because pre-cutover `main` still contains the old domain configuration.
 
 ## Cutover steps
 
@@ -43,7 +43,7 @@ If either list has a run, cancel it before it reaches its deploy step (`gh run c
 2. Build and deploy production web without attaching it to the live domain yet:
 
    ```sh
-   (cd mobile && EXPO_PUBLIC_API_URL=https://foodie-api.tjm.sk EXPO_PUBLIC_APP_ENV=production npx expo export --platform web --clear)
+   (cd mobile && EXPO_PUBLIC_API_URL=https://foodie-api.tjm.sk EXPO_PUBLIC_APP_ENV=production npx expo export --platform web --clear) && \
    (cd worker && npx wrangler pages deploy ../mobile/dist --project-name=foodie-production --branch=main)
    ```
 
@@ -94,12 +94,12 @@ If either list has a run, cancel it before it reaches its deploy step (`gh run c
 7. Copy staging KV into production KV, create the production Worker without moving the API hostname, and immediately move the hostname:
 
    ```sh
-   node scripts/cloudflare-cutover.mjs copy-kv --yes
-   (cd worker && npx wrangler deploy --env="" --secrets-file ~/.foodie-production-secrets.json)
+   node scripts/cloudflare-cutover.mjs copy-kv --yes && \
+   (cd worker && npx wrangler deploy --env="" --secrets-file ~/.foodie-production-secrets.json) && \
    (cd worker && npx wrangler deploy --env production)
    ```
 
-   The top-level Wrangler config intentionally has the production name/bindings but no route, so the first deploy creates `foodie-api-production` with its secrets already attached. The second deploy adds the custom domain. Wrangler will ask whether to move the existing `foodie-api.tjm.sk` custom domain from `foodie-api-staging`; confirm it. In non-interactive CI it moves automatically. The copy first verifies that the live API is returning the maintenance-mode 503. It overlays persistent staging keys onto production and preserves production-only keys; both namespaces are backed up first. It does not delete production keys that are absent from staging. Transient magic-link/passcode, passkey-challenge, and rate-limit keys are deliberately not copied, so a credential minted before the switch cannot be consumed independently through both Workers. Digest delivery ownership moves without overlap: maintenance disables it on the old Worker before the snapshot, the routeless bootstrap production deploy keeps it disabled, and the final production-domain deploy enables it only when production becomes the owner.
+   The top-level Wrangler config intentionally has the production name/bindings but no route, so the first deploy creates `foodie-api-production` with its secrets already attached. The second deploy adds the custom domain. Wrangler will ask whether to move the existing `foodie-api.tjm.sk` custom domain from `foodie-api-staging`; confirm it. In non-interactive CI it moves automatically. The copy first verifies that the live API is returning the maintenance-mode 503. It overlays persistent staging keys onto production and preserves production-only keys; both namespaces are backed up first. It does not delete production keys that are absent from staging. Transient magic-link/passcode, passkey-challenge, and rate-limit keys are deliberately not copied, so a credential minted before the switch cannot be consumed independently through both Workers. After copying, the script exports staging again and refuses to let the chained production deploys run if any persistent key changed during the copy; investigate the write freeze and rerun `copy-kv` if that check fails. Digest delivery ownership moves without overlap: maintenance disables it on the old Worker before the snapshot, the routeless bootstrap production deploy keeps it disabled, and the final production-domain deploy enables it only when production becomes the owner.
 
    Securely remove the temporary secrets file after the deploys succeed.
 
@@ -123,17 +123,22 @@ If either list has a run, cancel it before it reaches its deploy step (`gh run c
    - `foodie-api.tjm.sk`: `foodie-api-production`
    - `foodie-api-staging.tjm.sk`: `foodie-api-staging`
 
-10. Re-enable the staging deployment workflow, then exercise the real flows before opening the production release workflow:
-
-   ```sh
-   gh workflow enable "Deploy to Staging"
-   ```
+10. Exercise the real flows before opening the production release workflow:
 
    - production web sign-in magic link and item sync
    - staging web sign-in magic link and item sync
    - production hourly digest delivery enabled; staging digest delivery intentionally disabled so migrated users are not emailed or pushed twice
    - Android App Links / credential-sharing file at `https://foodie.tjm.sk/.well-known/assetlinks.json`
    - iOS association file at `https://foodie.tjm.sk/.well-known/apple-app-site-association`
+
+11. Merge the cutover commit into `main`, then re-enable and manually start staging automation:
+
+   ```sh
+   gh workflow enable "Deploy to Staging"
+   gh workflow run "Deploy to Staging" --ref main
+   ```
+
+   The manual dispatch is required because GitHub does not queue the merge event while the workflow is disabled. Monitor that run before allowing further merges.
 
 ## Release model after cutover
 
