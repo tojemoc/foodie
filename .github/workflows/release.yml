@@ -25,7 +25,7 @@ jobs:
         run: npm run type-check
 
       - name: Deploy Worker
-        uses: cloudflare/wrangler-action@v3
+        uses: cloudflare/wrangler-action@v4
         with:
           # Use the wrangler version installed by npm ci (do not pin "latest":
           # newer wrangler peers on @cloudflare/workers-types@5 and npm i fails).
@@ -65,7 +65,7 @@ jobs:
           EXPO_PUBLIC_API_URL: https://foodie-api.tjm.sk
 
       - name: Deploy to Cloudflare Pages (production)
-        uses: cloudflare/wrangler-action@v3
+        uses: cloudflare/wrangler-action@v4
         with:
           apiToken:  ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
