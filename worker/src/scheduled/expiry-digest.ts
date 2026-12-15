@@ -194,6 +194,14 @@ export function localClock(now: Date, timeZone: string): LocalClock {
   }
 }
 
+export function buildExpiryPushBody(rows: ExpiringRow[]): string {
+  const shown = rows.slice(0, 5)
+    .map(r => `${r.name} (${r.expiry})`)
+    .join(', ');
+  const more = rows.length > 5 ? ` (+${rows.length - 5} more)` : '';
+  return `${shown}${more}`;
+}
+
 /** Returns endpoint hashes that received the push successfully. */
 async function sendExpiryPush(
   env: Env,
@@ -203,11 +211,9 @@ async function sendExpiryPush(
 ): Promise<string[]> {
   if (!subs.length) return [];
 
-  const first = rows[0]!;
-  const more = rows.length > 1 ? ` (+${rows.length - 1} more)` : '';
   const payload = {
     title: 'Foodie — expiring this week',
-    body:  `${first.name} expires ${first.expiry}${more}`,
+    body:  buildExpiryPushBody(rows),
     url:   '/',
     tag:   'foodie-expiry',
   };

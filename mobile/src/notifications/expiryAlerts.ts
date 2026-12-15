@@ -3,6 +3,7 @@ import * as Notifications from 'expo-notifications';
 import { Platform } from 'react-native';
 import { getItems } from '../items/store';
 import { daysUntilExpiry } from '../items/types';
+import { buildExpiryDigestBody } from './digestBody';
 
 const DAILY_DIGEST_ID = 'foodie-daily-expiry-digest';
 /** Schedule several mornings ahead so reminders keep firing between app opens. */
@@ -70,18 +71,16 @@ async function cancelRollingDigests(): Promise<void> {
 async function scheduleNextDigest(): Promise<void> {
   await cancelRollingDigests();
 
-  const body = buildDigestBody();
-  const content = {
-    title: 'Foodie — expiring this week',
-    body: body || 'Open Foodie to review items expiring in the next 7 days.',
-    data: { type: 'expiry-digest' },
-  };
-
   let at = nextLocalEightAm();
   for (let i = 0; i < DIGEST_ROLLING_DAYS; i++) {
+    const body = buildExpiryDigestBody(getItems(), at);
     await Notifications.scheduleNotificationAsync({
       identifier: digestIdentifier(i),
-      content,
+      content: {
+        title: 'Foodie — expiring this week',
+        body: body || 'Open Foodie to review items expiring in the next 7 days.',
+        data: { type: 'expiry-digest' },
+      },
       trigger: {
         type: Notifications.SchedulableTriggerInputTypes.DATE,
         date: at,
@@ -184,17 +183,4 @@ export async function notifyExpiringSoonNow(): Promise<void> {
     },
     trigger: null,
   });
-}
-
-function buildDigestBody(): string {
-  const week = getItems()
-    .map(item => ({ item, days: daysUntilExpiry(item.expiryDate) }))
-    .filter((x): x is { item: (typeof x)['item']; days: number } => x.days != null && x.days >= 0 && x.days <= 6)
-    .sort((a, b) => a.days - b.days);
-
-  if (!week.length) return '';
-  const first = week[0]!;
-  const name = first.item.productName || first.item.name;
-  const more = week.length > 1 ? ` (+${week.length - 1} more)` : '';
-  return `${name} · ${first.item.expiryDate ?? ''}${more}`;
 }

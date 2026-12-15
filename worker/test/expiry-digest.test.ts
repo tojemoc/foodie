@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { digestDeliveryEnabled, filterExpiringSoon, localClock } from '../src/scheduled/expiry-digest.ts';
+import { buildExpiryPushBody, digestDeliveryEnabled, filterExpiringSoon, localClock } from '../src/scheduled/expiry-digest.ts';
 import type { Item } from '../src/types.ts';
 
 function item(partial: Partial<Item> & { name: string; expiryDate: string }): Item {
@@ -56,5 +56,22 @@ describe('digestDeliveryEnabled', () => {
     assert.equal(digestDeliveryEnabled({ DIGEST_ENABLED: '0' }), false);
     assert.equal(digestDeliveryEnabled({ MAINTENANCE_MODE: 'true' }), false);
     assert.equal(digestDeliveryEnabled({ DIGEST_ENABLED: 'true', MAINTENANCE_MODE: '1' }), false);
+  });
+});
+
+describe('buildExpiryPushBody', () => {
+  it('lists several expiring items and summarizes the remainder', () => {
+    const rows = ([
+      ['Item 1', '2026-09-28'],
+      ['Item 2', '2026-09-29'],
+      ['Item 3', '2026-09-30'],
+      ['Item 4', '2026-10-01'],
+      ['Item 5', '2026-10-02'],
+      ['Item 6', '2026-10-03'],
+    ] as const).map(([name, expiry]) => ({ name, expiry, placement: 'pantry' }));
+    assert.equal(
+      buildExpiryPushBody(rows),
+      'Item 1 (2026-09-28), Item 2 (2026-09-29), Item 3 (2026-09-30), Item 4 (2026-10-01), Item 5 (2026-10-02) (+1 more)',
+    );
   });
 });
