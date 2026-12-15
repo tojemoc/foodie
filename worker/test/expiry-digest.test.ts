@@ -37,6 +37,22 @@ describe('filterExpiringSoon', () => {
       ['today', 'week'],
     );
   });
+
+  it('coerces malformed numeric product and fallback names to strings', () => {
+    const rows = filterExpiringSoon(
+      [
+        { ...item({ name: 'fallback', expiryDate: '2026-09-28' }), productName: 12345 } as unknown as Item,
+        { ...item({ name: 'fallback', expiryDate: '2026-09-29' }), name: 67890, productName: undefined } as unknown as Item,
+      ],
+      '2026-09-28',
+    );
+
+    assert.deepEqual(rows.map(r => [r.name, typeof r.name]), [
+      ['12345', 'string'],
+      ['67890', 'string'],
+    ]);
+    assert.equal(buildExpiryPushBody(rows), '12345 (2026-09-28), 67890 (2026-09-29)');
+  });
 });
 
 describe('localClock', () => {

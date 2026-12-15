@@ -322,7 +322,7 @@ export function filterExpiringSoon(items: Item[], todayIso: string): ExpiringRow
     if (!d) continue;
     const days = Math.floor((d.getTime() - today.getTime()) / 86_400_000);
     if (days < 0 || days > DIGEST_DAYS) continue;
-    const name = c.productName || c.name || 'Item';
+    const name = String(c.productName || c.name || 'Item');
     const placement = c.placement || c.category || '—';
     out.push({ name, expiry: c.expiryDate, placement });
   }
