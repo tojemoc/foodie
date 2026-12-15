@@ -146,7 +146,9 @@ If either list has a run, cancel it before it reaches its deploy step (`gh run c
 
 - Push to `main` deploys staging web/API.
 - Manual **Build and Submit Store Testing** reserves `vMAJOR.MINOR.PATCH-stagingN` for the next unreleased patch base, builds against staging, and submits Android internal / iOS TestFlight. iOS uses that numeric next-patch value as `CFBundleShortVersionString` so uploads remain acceptable after the preceding production release; the full staging label is used in Android/version display, the splash screen, and the persistent banner.
-- Manual **Release to Production** runs CI, creates `vMAJOR.MINOR.PATCH` plus a GitHub release, deploys production web/API, then builds and submits store production binaries. The bump input is `patch` by default; `minor` and `major` reset the lower digits.
+- Manual **Release to Production** runs CI, creates `vMAJOR.MINOR.PATCH` plus a GitHub release, deploys production web/API, then builds production-configured store binaries. Android is submitted to Play internal testing for device testing and manual promotion in Play Console; iOS is submitted to App Store Connect/TestFlight. The bump input is `patch` by default; `minor` and `major` reset the lower digits.
 - Until the first clean production tag exists, legacy `development-vX.Y.Z-buildN` tags are treated as the store-version baseline so the new scheme does not regress below already uploaded testing versions.
+
+The shared **Store Build and Submit** workflow can be manually dispatched to rebuild/resubmit one platform without creating a release/tag; use this for binary recovery.
 
 Required GitHub secrets: `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `EXPO_TOKEN`, and `POSTHOG_CLI_API_KEY`.
