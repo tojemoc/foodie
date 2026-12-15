@@ -9,3 +9,7 @@
 /.well-known/assetlinks.json
   Content-Type: application/json
   Cache-Control: public, max-age=300
+
+/sw.js
+  Content-Type: text/javascript
+  Cache-Control: no-cache, no-store, must-revalidate
