@@ -1,5 +1,10 @@
 # Foodie — Food & Grocery Tracker
 
+## PSA: looking for testers
+
+### if you are interested in testing this app for android, please first sign up on this form: https://forms.gle/xWsEtfdFjwU8jTga8 so I can add you to the internal testers' ring
+### for iOS, we are available on testflight: https://testflight.apple.com/join/MT5fU57z
+
 **Expo** food / grocery tracker — one React Native app serves the web (`foodie.tjm.sk`), iOS and Android, with magic-link auth and Cloudflare KV sync.
 
 **Current version:** `3.0.0`  
