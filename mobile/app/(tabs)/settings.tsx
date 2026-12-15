@@ -1,5 +1,3 @@
-import * as DocumentPicker from 'expo-document-picker';
-import * as FileSystem from 'expo-file-system/legacy';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Platform, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useRouter } from 'expo-router';
@@ -7,7 +5,6 @@ import { Button, SectionTitle } from '../../src/components/Button';
 import { SyncBadge } from '../../src/components/SyncBadge';
 import { useSession } from '../../src/auth/session';
 import {
-  API_BASE,
   createHousehold,
   deleteHousehold,
   fetchHousehold,
@@ -20,23 +17,16 @@ import {
   type PendingHouseholdDelete,
   type PendingHouseholdLeave,
 } from '../../src/api/client';
-import { syncOnOpen, pushToRemote } from '../../src/items/sync';
+import { syncOnOpen } from '../../src/items/sync';
 import {
-  addItem,
   clearAccountStorage,
   getItems,
   getStorageEditRevision,
   invalidateInventorySync,
-  makeItem,
   setItems,
   setTombstones,
 } from '../../src/items/store';
-import {
-  csvImportDedupeKey,
-  csvImportStoredItemKey,
-  parseInventoryCsv,
-} from '../../src/items/csvImport';
-import { DEFAULT_PLACEMENTS, type Session } from '../../src/items/types';
+import { type Session } from '../../src/items/types';
 import {
   isDailyExpiryDigestScheduled,
   notifyExpiringSoonNow,
@@ -44,7 +34,6 @@ import {
   registerDailyExpiryDigest,
   unregisterDailyExpiryDigest,
 } from '../../src/notifications/expiryAlerts';
-import { PRODUCE_CATALOG } from '../../src/produce/catalog';
 import { colors, spacing } from '../../src/theme/colors';
 
 function deviceTimezone(): string {
@@ -155,11 +144,7 @@ export default function SettingsScreen() {
       return;
     }
     setEmailOn(next);
-    setStatus(
-      next
-        ? `Email recap on — ~8:00 ${deviceTimezone()}, items expiring within 7 days.`
-        : 'Email recap turned off.',
-    );
+    setStatus(next ? 'Daily email recap turned on.' : 'Daily email recap turned off.');
   }
 
   async function onCreateHousehold() {
@@ -370,91 +355,108 @@ export default function SettingsScreen() {
     );
   }
 
-  async function onImportCsv() {
-    setBusy(true);
-    setStatus('');
+  async function signOutNow() {
     try {
-      const picked = await DocumentPicker.getDocumentAsync({
-        type: ['text/csv', 'text/comma-separated-values', 'text/plain', '*/*'],
-        copyToCacheDirectory: true,
-      });
-      if (picked.canceled || !picked.assets?.[0]) return;
-      const asset = picked.assets[0];
-      // expo-file-system has no web backend — the picked File carries the text.
-      const text = Platform.OS === 'web' && asset.file
-        ? await asset.file.text()
-        : await FileSystem.readAsStringAsync(asset.uri);
-      const { rows, skipped } = parseInventoryCsv(text);
-      if (!rows.length) {
-        setStatus(`No rows imported${skipped ? ` (${skipped} skipped)` : ''}.`);
-        return;
-      }
-
-      const placementMeta = Object.fromEntries(
-        DEFAULT_PLACEMENTS.map(p => [p.id, p]),
-      );
-      const existingKeys = new Set(
-        getItems().map(c =>
-          csvImportStoredItemKey({
-            name: c.productName || c.name,
-            placement: c.placement,
-            expiryDate: c.expiryDate,
-            quantity: c.quantity,
-            unit: c.unit,
-            packSize: c.packSize,
-          }),
-        ),
-      );
-
-      let added = 0;
-      let dupes = 0;
-      for (const row of rows) {
-        const key = csvImportDedupeKey(row);
-        if (existingKeys.has(key)) {
-          dupes++;
-          continue;
-        }
-        existingKeys.add(key);
-        const meta = placementMeta[row.placement || ''] ?? {
-          emoji: '🥗',
-          color: '#6B7280',
-        };
-        addItem(
-          makeItem({
-            name: row.name,
-            productName: row.name,
-            number: '',
-            format: 'MANUAL',
-            category: row.placement || 'grocery',
-            notes: row.notes,
-            expiryDate: row.expiryDate,
-            placement: row.placement,
-            color: meta.color,
-            emoji: meta.emoji,
-            quantity: row.quantity,
-            unit: row.unit,
-            packSize: row.packSize,
-            source: 'manual',
-          }),
-        );
-        added++;
-      }
-      await pushToRemote();
-      await refreshDailyExpiryDigest();
-      const extra = [skipped && `${skipped} empty`, dupes && `${dupes} duplicate`]
-        .filter(Boolean)
-        .join(', ');
-      setStatus(`Imported ${added} item(s)${extra ? ` (${extra})` : ''}.`);
-      Alert.alert('Import complete', `Added ${added} items from CSV.`);
-    } catch (err) {
-      setStatus(err instanceof Error ? err.message : 'Import failed');
-    } finally {
-      setBusy(false);
+      await signOut();
+    } catch {
+      setStatus('Signed out, but local session cleanup failed on this device.');
     }
+  }
+
+  function confirmSignOut() {
+    const message = 'Synced items stay in your cloud inventory. This device switches to local-only mode.';
+    if (Platform.OS === 'web') {
+      if (window.confirm(`Sign out?\n\n${message}`)) void signOutNow();
+      return;
+    }
+    Alert.alert(
+      'Sign out?',
+      message,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Sign out', style: 'destructive', onPress: () => void signOutNow() },
+      ],
+    );
   }
 
   return (
     <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
+      <SectionTitle>Reminders</SectionTitle>
+      <Text style={styles.muted}>
+        Get a morning reminder about items expiring within the next week.
+      </Text>
+      {Platform.OS !== 'web' && (
+        <Button
+          title={`Daily expiry notifications: ${pushOn ? 'On' : 'Off'}`}
+          variant={pushOn ? 'secondary' : 'primary'}
+          loading={busy}
+          onPress={() => void (pushOn ? onDisablePush() : onEnablePush())}
+        />
+      )}
+      <Button
+        title={`Daily email recap: ${emailOn ? 'On' : 'Off'}`}
+        variant="secondary"
+        loading={busy}
+        onPress={() => void onToggleEmail()}
+      />
+
+      <SectionTitle>Inventory</SectionTitle>
+      <Button
+        title="Trash — restore deleted items"
+        variant="secondary"
+        onPress={() => router.push('/trash')}
+      />
+      {session && <Button title="Sync now" onPress={() => void syncOnOpen()} />}
+      <Text style={styles.muted}>
+        {session ? `Saved items: ${count}` : `Inventory items on device: ${count}`}
+      </Text>
+
+      {session && (
+        <>
+          <SectionTitle>Household</SectionTitle>
+          {household ? (
+            <>
+              <Text style={styles.body}>Household code: {household.code}</Text>
+              <Text style={styles.muted}>
+                Members: {household.members.map((m) => m.username).join(', ')}
+              </Text>
+            </>
+          ) : pendingLeave || pendingDelete ? (
+            <Text style={styles.muted}>
+              Finish the pending household action below before changing households.
+            </Text>
+          ) : (
+            <>
+              <Text style={styles.muted}>
+                Members share one inventory. Joining moves your server items into the shared list.
+              </Text>
+              <Button
+                title="Create household"
+                variant="secondary"
+                loading={busy}
+                onPress={() => void onCreateHousehold()}
+              />
+              <View style={styles.joinRow}>
+                <TextInput
+                  style={[styles.input, styles.joinInput]}
+                  value={joinCode}
+                  onChangeText={setJoinCode}
+                  placeholder="Join code"
+                  placeholderTextColor={colors.textMuted}
+                  autoCapitalize="characters"
+                />
+                <Button
+                  title="Join"
+                  variant="secondary"
+                  loading={busy}
+                  onPress={() => void onJoinHousehold()}
+                />
+              </View>
+            </>
+          )}
+        </>
+      )}
+
       <SectionTitle>Account</SectionTitle>
       {session ? (
         <>
@@ -462,47 +464,25 @@ export default function SettingsScreen() {
             <Text style={styles.body}>Signed in as {session.username}</Text>
             <SyncBadge />
           </View>
-          <Button title="Sync now" onPress={() => void syncOnOpen()} />
-          <Button
-            title="Sign out"
-            variant="secondary"
-            onPress={() =>
-              void signOut().catch(() =>
-                setStatus('Signed out, but local session cleanup failed on this device.'))
-            }
-          />
-          <Button title="Delete account" variant="danger" loading={busy} onPress={confirmDeleteAccount} />
-          {notificationCleanupFailed && (
-            <Button
-              title="Retry notification cleanup"
-              variant="secondary"
-              onPress={() => void cleanupDeletedAccountNotifications()}
-            />
-          )}
+          <Button title="Sign out" variant="secondary" onPress={confirmSignOut} />
         </>
       ) : (
         <>
           <Text style={styles.body}>
-            Working offline. Sign in with a magic link to sync via the Foodie Worker.
+            Working offline. Sign in with a magic link to sync your inventory.
           </Text>
           <Button title="Sign in" onPress={() => router.push('/auth')} />
-          {notificationCleanupFailed && (
-            <Button
-              title="Retry notification cleanup"
-              variant="secondary"
-              onPress={() => void cleanupDeletedAccountNotifications()}
-            />
-          )}
         </>
       )}
+      <Button
+        title="Privacy policy & data sources"
+        variant="ghost"
+        onPress={() => router.push('/privacy')}
+      />
 
       {session && (
         <>
-          <SectionTitle>Household</SectionTitle>
-          <Text style={styles.muted}>
-            Members share one inventory. Joining moves your server items into the
-            shared list; when leaving, choose whether to copy shared items back.
-          </Text>
+          <SectionTitle>Danger zone</SectionTitle>
           {pendingDelete ? (
             <>
               <Text style={styles.body}>
@@ -517,9 +497,6 @@ export default function SettingsScreen() {
             </>
           ) : household ? (
             <>
-              <Text style={styles.body}>
-                Code {household.code} · {household.members.map((m) => m.username).join(', ')}
-              </Text>
               {pendingLeave?.code === household.code ? (
                 <>
                   <Text style={styles.muted}>
@@ -530,7 +507,7 @@ export default function SettingsScreen() {
                     title={pendingLeave.copy
                       ? 'Retry copy items and leave'
                       : 'Retry leave without copying'}
-                    variant="secondary"
+                    variant="danger"
                     loading={busy}
                     onPress={() => void leaveHouseholdNow(pendingLeave.copy, pendingLeave.code)}
                   />
@@ -539,7 +516,7 @@ export default function SettingsScreen() {
                 <>
                   <Button
                     title="Leave household"
-                    variant="secondary"
+                    variant="danger"
                     loading={busy}
                     onPress={() => {
                       leaveHouseholdCode.current = household.code;
@@ -609,90 +586,31 @@ export default function SettingsScreen() {
                 title={pendingLeave.copy
                   ? 'Retry copy items and leave'
                   : 'Retry leave without copying'}
-                variant="secondary"
+                variant="danger"
                 loading={busy}
                 onPress={() => void leaveHouseholdNow(pendingLeave.copy, pendingLeave.code)}
               />
             </>
-          ) : (
-            <>
-              <Button
-                title="Create household"
-                variant="secondary"
-                loading={busy}
-                onPress={() => void onCreateHousehold()}
-              />
-              <View style={styles.joinRow}>
-                <TextInput
-                  style={[styles.input, styles.joinInput]}
-                  value={joinCode}
-                  onChangeText={setJoinCode}
-                  placeholder="Join code"
-                  placeholderTextColor={colors.textMuted}
-                  autoCapitalize="characters"
-                />
-                <Button
-                  title="Join"
-                  variant="secondary"
-                  loading={busy}
-                  onPress={() => void onJoinHousehold()}
-                />
-              </View>
-            </>
+          ) : null}
+          <Button title="Delete account" variant="danger" loading={busy} onPress={confirmDeleteAccount} />
+          {notificationCleanupFailed && (
+            <Button
+              title="Retry notification cleanup"
+              variant="secondary"
+              onPress={() => void cleanupDeletedAccountNotifications()}
+            />
           )}
         </>
       )}
 
-      <SectionTitle>Reminders</SectionTitle>
-      <Text style={styles.muted}>
-        Push: local 8:00 reminder for items expiring within 7 days. Email: Worker
-        digest to your account address (requires sign-in + sync).
-      </Text>
-      {Platform.OS === 'web' ? (
-        <Text style={styles.muted}>Local reminders need the native app — web uses the email recap below.</Text>
-      ) : pushOn ? (
-        <Button title="Disable expiry notifications" variant="secondary" loading={busy} onPress={() => void onDisablePush()} />
-      ) : (
-        <Button title="Enable expiry notifications" loading={busy} onPress={() => void onEnablePush()} />
+      {!session && notificationCleanupFailed && (
+        <Button
+          title="Retry notification cleanup"
+          variant="secondary"
+          onPress={() => void cleanupDeletedAccountNotifications()}
+        />
       )}
-      <Button
-        title={emailOn ? 'Daily email recap · on' : 'Register daily email recap'}
-        variant="secondary"
-        loading={busy}
-        onPress={() => void onToggleEmail()}
-      />
-
-      <SectionTitle>Data</SectionTitle>
-      <Button
-        title="Trash — restore deleted items"
-        variant="secondary"
-        onPress={() => router.push('/trash')}
-      />
-      <Button title="Import inventúra CSV" loading={busy} onPress={() => void onImportCsv()} />
-      <Text style={styles.muted}>
-        CSV columns: jedlo, koľko, miesto, dátum — e.g. 2x oatly,1 l,pantry,6.6.2027
-      </Text>
-      <Button
-        title="Privacy policy & data sources"
-        variant="ghost"
-        onPress={() => router.push('/privacy')}
-      />
       {!!status && <Text style={styles.status}>{status}</Text>}
-
-      <SectionTitle>API</SectionTitle>
-      <Text style={styles.mono}>{API_BASE}</Text>
-      <Text style={styles.muted}>
-        Set EXPO_PUBLIC_API_URL when building. All platforms sign in with a magic link;
-        the Worker's passkey endpoints still exist but no client uses them.
-      </Text>
-
-      <SectionTitle>On-device intelligence</SectionTitle>
-      <Text style={styles.body}>
-        Offline produce catalog: {PRODUCE_CATALOG.length} items. Product lookups hit Open
-        Food Facts → Open Products Facts → Open Beauty Facts → UPCitemdb, then cache
-        locally. Date OCR uses on-device text recognition + a multi-format parser — no LLM.
-      </Text>
-      <Text style={styles.muted}>Inventory items on device: {count}</Text>
     </ScrollView>
   );
 }
@@ -728,11 +646,4 @@ const styles = StyleSheet.create({
   },
   joinInput: { flex: 1 },
   status: { color: colors.fresh, lineHeight: 20 },
-  mono: {
-    color: colors.accent,
-    fontFamily: 'monospace',
-    backgroundColor: colors.bgElevated,
-    padding: spacing.sm,
-    borderRadius: 8,
-  },
 });
