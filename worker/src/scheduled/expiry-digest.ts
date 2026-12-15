@@ -311,6 +311,14 @@ async function sendExpiryPush(
 }
 
 /** Exported for unit tests. `todayIso` is local YYYY-MM-DD. */
+function safeItemName(value: unknown): string {
+  try {
+    return String(value);
+  } catch {
+    return 'Item';
+  }
+}
+
 export function filterExpiringSoon(items: Item[], todayIso: string): ExpiringRow[] {
   const today = parseIsoDateUtc(todayIso);
   if (!today) return [];
@@ -322,7 +330,7 @@ export function filterExpiringSoon(items: Item[], todayIso: string): ExpiringRow
     if (!d) continue;
     const days = Math.floor((d.getTime() - today.getTime()) / 86_400_000);
     if (days < 0 || days > DIGEST_DAYS) continue;
-    const name = String(c.productName || c.name || 'Item');
+    const name = safeItemName(c.productName || c.name || 'Item');
     const placement = c.placement || c.category || '—';
     out.push({ name, expiry: c.expiryDate, placement });
   }

@@ -53,6 +53,28 @@ describe('filterExpiringSoon', () => {
     ]);
     assert.equal(buildExpiryPushBody(rows), '12345 (2026-09-28), 67890 (2026-09-29)');
   });
+
+  it('uses a safe name when malformed JSON values cannot convert to strings', () => {
+    const unconvertible = () => JSON.parse('{"toString":null}');
+    const rows = filterExpiringSoon(
+      [
+        {
+          ...item({ name: 'fallback', expiryDate: '2026-09-28' }),
+          productName: unconvertible(),
+          name: unconvertible(),
+        } as unknown as Item,
+        {
+          ...item({ name: 'fallback', expiryDate: '2026-09-29' }),
+          productName: undefined,
+          name: unconvertible(),
+        } as unknown as Item,
+      ],
+      '2026-09-28',
+    );
+
+    assert.deepEqual(rows.map(r => r.name), ['Item', 'Item']);
+    assert.equal(buildExpiryPushBody(rows), 'Item (2026-09-28), Item (2026-09-29)');
+  });
 });
 
 describe('localClock', () => {
