@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { buildExpiryPushBody, digestDeliveryEnabled, filterExpiringSoon, localClock } from '../src/scheduled/expiry-digest.ts';
+import { buildExpiryPushBody, buildExpiryPushPayload, digestDeliveryEnabled, filterExpiringSoon, localClock } from '../src/scheduled/expiry-digest.ts';
 import type { Item } from '../src/types.ts';
 
 function item(partial: Partial<Item> & { name: string; expiryDate: string }): Item {
@@ -73,5 +73,24 @@ describe('buildExpiryPushBody', () => {
       buildExpiryPushBody(rows),
       'Item 1 (2026-09-28), Item 2 (2026-09-29), Item 3 (2026-09-30), Item 4 (2026-10-01), Item 5 (2026-10-02) (+1 more)',
     );
+  });
+
+  it('truncates long UTF-8 names to fit the encrypted push record', () => {
+    const rows = Array.from({ length: 7 }, (_, i) => ({
+      name: `${'🥦ž'.repeat(500)}\u0000${i}`,
+      expiry: `2026-12-${String(15 + i).padStart(2, '0')}`,
+      placement: 'pantry',
+    }));
+
+    const body = buildExpiryPushBody(rows);
+    const payloadBytes = new TextEncoder().encode(JSON.stringify(buildExpiryPushPayload(rows))).length;
+
+    assert.ok(payloadBytes <= 3993, `payload uses ${payloadBytes} bytes`);
+    assert.match(body, /\(\+2 more\)$/);
+    assert.ok(body.includes('…'));
+    for (const row of rows.slice(0, 5)) {
+      assert.ok(body.includes(`(${row.expiry})`), `missing ${row.expiry}`);
+    }
+    assert.equal(body.includes(`(${rows[5].expiry})`), false);
   });
 });
