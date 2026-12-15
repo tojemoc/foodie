@@ -70,7 +70,6 @@ See [`mobile/README.md`](mobile/README.md).
 | Last-write-wins merge + tombstones (multi-device) | Done |
 | Add / edit / delete items, search | Done |
 | Guided add flow (barcode / produce photo / manual → expiry → placement) | Done |
-| Inventúra CSV import (`jedlo,koľko,miesto,dátum`) | Done |
 | Camera barcode scan + Open Food Facts | Done (native only — no web scanner) |
 | Expiry date OCR (on-device ML Kit / parser) | Done (native only) |
 | Local expiry notifications + opt-in daily email digest (~8:00 local, next 7 days) | Done |
@@ -83,7 +82,6 @@ See [`mobile/README.md`](mobile/README.md).
 
 - [x] **Expo native client** — OCR / multi-source lookup / offline produce DB
 - [x] **Daily expiry recap** — opt-in email + push/local notifications around 8:00 local for items expiring within 7 days
-- [x] **CSV inventory import** — inventúra-style `jedlo,koľko,miesto,dátum` on PWA + mobile
 - [ ] Optional `@react-native-ml-kit/text-recognition` in the native prebuild
 - [ ] Family / shared inventories
 - [ ] Passkey list/revoke on Worker; native passkey if/when practical

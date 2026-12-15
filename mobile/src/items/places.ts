@@ -121,7 +121,7 @@ export async function savePlace(input: {
   return { ok: true, touchedItems };
 }
 
-/** Custom places only — defaults are referenced by id in CSV import / produce catalog. */
+/** Custom places only — defaults are referenced by id in the produce catalog. */
 export async function deletePlace(id: string): Promise<void> {
   await loadPlaces();
   if (isDefaultPlace(id)) return;
