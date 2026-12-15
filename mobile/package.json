@@ -14,7 +14,7 @@
   "dependencies": {
     "@expo/vector-icons": "^15.0.2",
     "@posthog/react-native-plugin": "3.0.1",
-    "@react-native-async-storage/async-storage": "2.2.0",
+    "@react-native-async-storage/async-storage": "3.2.1",
     "@react-native-ml-kit/text-recognition": "^2.0.0",
     "expo": "~57.0.34",
     "expo-application": "~57.0.3",
