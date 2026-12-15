@@ -30,6 +30,39 @@ on:
         required: true
       POSTHOG_CLI_API_KEY:
         required: true
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: Store platform to build and submit
+        required: true
+        type: choice
+        options:
+          - android
+          - ios
+      profile:
+        description: EAS build and submit profile
+        required: true
+        type: choice
+        options:
+          - staging
+          - production
+      runner:
+        description: GitHub Actions runner label
+        required: true
+        type: choice
+        default: self-hosted
+        options:
+          - self-hosted
+          - xcode-27
+      base_version:
+        description: Numeric MAJOR.MINOR.PATCH base version
+        required: true
+        type: string
+      version_label:
+        description: Full user-visible version label, including any staging suffix
+        required: false
+        type: string
+        default: ''
 
 jobs:
   build-submit:
@@ -100,3 +133,14 @@ jobs:
             --non-interactive \
             --wait \
             $testflight_setup
+
+      - name: Upload store binary artifact
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ inputs.platform }}-${{ inputs.profile }}-store-binary
+          path: |
+            mobile/build.aab
+            mobile/build.ipa
+          if-no-files-found: ignore
+          retention-days: 7
