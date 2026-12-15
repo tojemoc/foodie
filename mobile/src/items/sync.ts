@@ -25,6 +25,13 @@ export function onSyncStatus(listener: StatusListener): () => void {
   return () => statusListeners.delete(listener);
 }
 
+function refreshNativeExpiryDigest(): void {
+  if (typeof navigator === 'undefined' || navigator.product !== 'ReactNative') return;
+  void import('../notifications/expiryAlerts')
+    .then(({ refreshDailyExpiryDigest }) => refreshDailyExpiryDigest())
+    .catch(() => {});
+}
+
 function setStatus(status: SyncStatus, message?: string): void {
   _status = status;
   if (message !== undefined) _message = message;
@@ -60,6 +67,7 @@ export async function syncOnOpen(): Promise<boolean> {
     }
     if (gen === getStorageGeneration()) {
       setStatus('synced', 'Synced');
+      refreshNativeExpiryDigest();
       return true;
     }
   } catch {
@@ -92,6 +100,7 @@ export async function pushToRemote(expectedGen?: number): Promise<boolean> {
       return false;
     }
     setStatus('synced', 'Synced');
+    refreshNativeExpiryDigest();
     return true;
   } catch {
     if (gen === getStorageGeneration()) {

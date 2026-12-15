@@ -3,6 +3,7 @@ import * as Linking from 'expo-linking';
 import { useEffect, useRef, useState } from 'react';
 import { Platform, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
+import Head from 'expo-router/head';
 import { Button } from '../../src/components/Button';
 import { useSession } from '../../src/auth/session';
 import { credentialFromAuthUrl, normalizeMagicCredential } from '../../src/auth/magicCredential';
@@ -127,6 +128,7 @@ export default function VerifyScreen() {
 
   return (
     <View style={styles.screen}>
+      <Head><title>Verify link</title></Head>
       <Text style={styles.lead}>
         Open Foodie on this device, or paste the 6-digit passcode from the email with the
         same email address.

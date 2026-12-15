@@ -12,12 +12,16 @@ import {
 } from '../lib/kv.js';
 import { sendBrevoEmail } from '../lib/brevo.js';
 import { sendPushNotification, PushSendError } from '../lib/webpush.js';
+import type { PushPayload } from '../lib/webpush.js';
 import { maintenanceModeEnabled } from '../lib/maintenance.js';
 
 /** Inclusive day offset from local "today" (0 = today) → next 7 calendar days. */
 const DIGEST_DAYS = 6;
 /** Local hour (0–23) when the digest should fire. */
 const DIGEST_LOCAL_HOUR = 8;
+/** Keep plaintext within the guaranteed 4096-byte encrypted body after aes128gcm overhead. */
+const MAX_PUSH_PLAINTEXT_BYTES = 4096 - 86 - 16 - 1;
+const SHOWN_PUSH_ITEMS = 5;
 
 interface ExpiringRow {
   name: string;
@@ -194,6 +198,79 @@ export function localClock(now: Date, timeZone: string): LocalClock {
   }
 }
 
+const textEncoder = new TextEncoder();
+
+function utf8Bytes(text: string): number {
+  return textEncoder.encode(text).length;
+}
+
+function clipUtf8(text: string, maxBytes: number): string {
+  if (utf8Bytes(text) <= maxBytes) return text;
+  const ellipsis = '…';
+  const contentBytes = maxBytes >= utf8Bytes(ellipsis) ? maxBytes - utf8Bytes(ellipsis) : maxBytes;
+  let out = '';
+  let used = 0;
+  for (const char of text) {
+    const size = utf8Bytes(char);
+    if (used + size > contentBytes) break;
+    out += char;
+    used += size;
+  }
+  return maxBytes >= utf8Bytes(ellipsis) ? `${out}${ellipsis}` : out;
+}
+
+function expiryPushPayload(body: string): PushPayload {
+  return {
+    title: 'Foodie — expiring this week',
+    body,
+    url:   '/',
+    tag:   'foodie-expiry',
+  };
+}
+
+function pushBodyFits(body: string): boolean {
+  return utf8Bytes(JSON.stringify(expiryPushPayload(body))) <= MAX_PUSH_PLAINTEXT_BYTES;
+}
+
+export function buildExpiryPushBody(rows: ExpiringRow[]): string {
+  const render = (shownRows: ExpiringRow[], nameBytes: number, hidden: number) => {
+    const shown = shownRows
+      .map(r => `${clipUtf8(r.name, nameBytes)} (${r.expiry})`)
+      .join(', ');
+    return `${shown}${hidden ? ` (+${hidden} more)` : ''}`;
+  };
+
+  for (let count = Math.min(rows.length, SHOWN_PUSH_ITEMS); count > 0; count--) {
+    const shownRows = rows.slice(0, count);
+    const hidden = rows.length - count;
+    if (!pushBodyFits(render(shownRows, 0, hidden))) continue;
+
+    let low = 0;
+    const maxNameBytes = Math.max(0, ...shownRows.map(r => utf8Bytes(r.name)));
+    const full = render(shownRows, maxNameBytes, hidden);
+    if (pushBodyFits(full)) return full;
+
+    let high = maxNameBytes;
+    let best = render(shownRows, 0, hidden);
+    while (low <= high) {
+      const mid = Math.floor((low + high) / 2);
+      const candidate = render(shownRows, mid, hidden);
+      if (pushBodyFits(candidate)) {
+        best = candidate;
+        low = mid + 1;
+      } else {
+        high = mid - 1;
+      }
+    }
+    return best;
+  }
+  return '';
+}
+
+export function buildExpiryPushPayload(rows: ExpiringRow[]): PushPayload {
+  return expiryPushPayload(buildExpiryPushBody(rows));
+}
+
 /** Returns endpoint hashes that received the push successfully. */
 async function sendExpiryPush(
   env: Env,
@@ -203,14 +280,7 @@ async function sendExpiryPush(
 ): Promise<string[]> {
   if (!subs.length) return [];
 
-  const first = rows[0]!;
-  const more = rows.length > 1 ? ` (+${rows.length - 1} more)` : '';
-  const payload = {
-    title: 'Foodie — expiring this week',
-    body:  `${first.name} expires ${first.expiry}${more}`,
-    url:   '/',
-    tag:   'foodie-expiry',
-  };
+  const payload = buildExpiryPushPayload(rows);
 
   const delivered: string[] = [];
 
@@ -241,6 +311,14 @@ async function sendExpiryPush(
 }
 
 /** Exported for unit tests. `todayIso` is local YYYY-MM-DD. */
+function safeItemName(value: unknown): string {
+  try {
+    return String(value);
+  } catch {
+    return 'Item';
+  }
+}
+
 export function filterExpiringSoon(items: Item[], todayIso: string): ExpiringRow[] {
   const today = parseIsoDateUtc(todayIso);
   if (!today) return [];
@@ -252,7 +330,7 @@ export function filterExpiringSoon(items: Item[], todayIso: string): ExpiringRow
     if (!d) continue;
     const days = Math.floor((d.getTime() - today.getTime()) / 86_400_000);
     if (days < 0 || days > DIGEST_DAYS) continue;
-    const name = c.productName || c.name || 'Item';
+    const name = safeItemName(c.productName || c.name || 'Item');
     const placement = c.placement || c.category || '—';
     out.push({ name, expiry: c.expiryDate, placement });
   }
