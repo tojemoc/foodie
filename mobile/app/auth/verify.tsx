@@ -100,7 +100,7 @@ export default function VerifyScreen() {
         setError(res.error ?? 'Verification failed');
         return;
       }
-      router.replace('/');
+      router.dismissTo('/');
     } finally {
       verifyingRef.current = false;
       setLoading(false);
@@ -128,7 +128,7 @@ export default function VerifyScreen() {
 
   return (
     <View style={styles.screen}>
-      <Head><title>Verify link</title></Head>
+      {isWeb && <Head><title>Verify link</title></Head>}
       <Text style={styles.lead}>
         Open Foodie on this device, or paste the 6-digit passcode from the email with the
         same email address.
