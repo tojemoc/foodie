@@ -21,7 +21,7 @@ jobs:
     steps:
       - name: Find pending submission checks
         id: pending
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
         with:
           script: |
             const fs = require('fs');
@@ -61,12 +61,12 @@ jobs:
             core.setOutput('count', pending.length);
             core.info(`Found ${pending.length} pending EAS submission checks`);
 
-      - uses: useblacksmith/checkout@v1
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8
         if: ${{ steps.pending.outputs.count != '0' }}
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         if: ${{ steps.pending.outputs.count != '0' }}
         with:
           node-version: lts/*
@@ -76,7 +76,7 @@ jobs:
       - name: Install mobile deps
         if: ${{ steps.pending.outputs.count != '0' }}
         working-directory: mobile
-        run: npm ci
+        run: npm ci --ignore-scripts
 
       - name: Finalize completed submission checks
         if: ${{ steps.pending.outputs.count != '0' }}

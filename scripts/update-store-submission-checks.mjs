@@ -1,9 +1,11 @@
 #!/usr/bin/env node
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const mobileDir = fileURLToPath(new URL('../mobile/', import.meta.url));
+const npxPath = join(dirname(process.execPath), process.platform === 'win32' ? 'npx.cmd' : 'npx');
 
 export function terminalConclusion(status) {
   const normalized = String(status ?? '').replaceAll('_', '-').toLowerCase();
@@ -36,7 +38,7 @@ export function completionOutput(conclusion, submission) {
 function viewSubmission(submissionId) {
   try {
     const stdout = execFileSync(
-      'npx',
+      npxPath,
       ['--yes', '--ignore-scripts', 'eas-cli@28.2.0', 'submit:view', submissionId, '--json'],
       {
         cwd: mobileDir,
