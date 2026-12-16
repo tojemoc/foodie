@@ -52,20 +52,27 @@ function viewSubmission(submissionId) {
   }
 }
 
-async function updateCheckRun(pending, conclusion, submission) {
+async function githubRequest(path, options = {}) {
   const repository = process.env.GITHUB_REPOSITORY;
   const token = process.env.GITHUB_TOKEN;
   if (!repository || !token) throw new Error('GITHUB_REPOSITORY and GITHUB_TOKEN are required');
 
   const apiUrl = process.env.GITHUB_API_URL ?? 'https://api.github.com';
-  const response = await fetch(`${apiUrl}/repos/${repository}/check-runs/${pending.checkRunId}`, {
-    method: 'PATCH',
+  return fetch(`${apiUrl}/repos/${repository}${path}`, {
+    ...options,
     headers: {
       accept: 'application/vnd.github+json',
       authorization: `Bearer ${token}`,
       'content-type': 'application/json',
       'x-github-api-version': '2022-11-28',
+      ...options.headers,
     },
+  });
+}
+
+async function updateCheckRun(pending, conclusion, submission) {
+  const response = await githubRequest(`/check-runs/${pending.checkRunId}`, {
+    method: 'PATCH',
     body: JSON.stringify({
       status: 'completed',
       conclusion,
@@ -76,6 +83,13 @@ async function updateCheckRun(pending, conclusion, submission) {
 
   if (!response.ok) {
     throw new Error(`GitHub check update failed with HTTP ${response.status}`);
+  }
+}
+
+async function deleteArtifact(pending) {
+  const response = await githubRequest(`/actions/artifacts/${pending.artifactId}`, { method: 'DELETE' });
+  if (!response.ok && response.status !== 404) {
+    throw new Error(`GitHub artifact cleanup failed with HTTP ${response.status}`);
   }
 }
 
@@ -99,6 +113,7 @@ async function main() {
         continue;
       }
       await updateCheckRun(item, conclusion, submission);
+      await deleteArtifact(item);
       completed += 1;
       console.log(`${item.name}: marked ${conclusion}`);
     } catch (error) {

@@ -7,7 +7,7 @@ on:
 
 permissions:
   contents: read
-  actions: read
+  actions: write
   checks: write
 
 concurrency:
@@ -27,32 +27,22 @@ jobs:
             const fs = require('fs');
             const pendingPath = `${process.env.RUNNER_TEMP}/pending-store-submissions.json`;
             const { owner, repo } = context.repo;
-            const runs = await github.paginate(github.rest.actions.listWorkflowRunsForRepo, {
+            const artifacts = await github.paginate(github.rest.actions.listArtifactsForRepo, {
               owner,
               repo,
-              event: 'workflow_dispatch',
               per_page: 100,
             });
-            const refs = [...new Set(runs.map((run) => run.head_sha).filter(Boolean))];
             const pending = [];
 
-            for (const ref of refs) {
-              const checkRuns = await github.paginate(github.rest.checks.listForRef, {
-                owner,
-                repo,
-                ref,
-                per_page: 100,
+            for (const artifact of artifacts) {
+              const match = /^eas-submission-active-(\d+)-([0-9a-f-]{36})$/.exec(artifact.name);
+              if (!match) continue;
+              pending.push({
+                artifactId: artifact.id,
+                checkRunId: Number(match[1]),
+                name: artifact.name,
+                submissionId: match[2],
               });
-              for (const check of checkRuns) {
-                if (!check.name.startsWith('EAS Submit /') || check.status === 'completed' || !check.external_id) {
-                  continue;
-                }
-                pending.push({
-                  checkRunId: check.id,
-                  name: check.name,
-                  submissionId: check.external_id,
-                });
-              }
             }
 
             fs.writeFileSync(pendingPath, JSON.stringify(pending));

@@ -195,6 +195,7 @@ jobs:
           echo "submission_url=$submission_url" >> "$GITHUB_OUTPUT"
 
       - name: Create pending submission check
+        id: submission-check
         if: ${{ steps.submit.outputs.submission_id != '' }}
         uses: actions/github-script@v9
         env:
@@ -204,16 +205,18 @@ jobs:
           SUBMISSION_URL: ${{ steps.submit.outputs.submission_url }}
         with:
           script: |
+            const fs = require('fs');
             const platform = process.env.INPUT_PLATFORM;
             const profile = process.env.INPUT_PROFILE;
+            const submissionId = process.env.SUBMISSION_ID;
             const submissionUrl = process.env.SUBMISSION_URL;
-            await github.rest.checks.create({
+            const { data: checkRun } = await github.rest.checks.create({
               owner: context.repo.owner,
               repo: context.repo.repo,
               name: `EAS Submit / ${platform} (${profile})`,
               head_sha: context.sha,
               status: 'in_progress',
-              external_id: process.env.SUBMISSION_ID,
+              external_id: submissionId,
               details_url: submissionUrl,
               started_at: new Date().toISOString(),
               output: {
@@ -222,6 +225,19 @@ jobs:
                 text: `[Open the EAS submission](${submissionUrl})`,
               },
             });
+            core.setOutput('check_run_id', checkRun.id);
+            fs.writeFileSync(
+              'eas-submission-check.json',
+              JSON.stringify({ checkRunId: checkRun.id, submissionId, platform, profile, submissionUrl }, null, 2)
+            );
+
+      - name: Register pending submission
+        if: ${{ steps.submission-check.outputs.check_run_id != '' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: eas-submission-active-${{ steps.submission-check.outputs.check_run_id }}-${{ steps.submit.outputs.submission_id }}
+          path: eas-submission-check.json
+          retention-days: 90
 
       - name: Upload store binary artifact
         if: always()
