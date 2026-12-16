@@ -114,7 +114,7 @@ jobs:
           artifact="build.aab"
           if [ "$INPUT_PLATFORM" = "ios" ]; then artifact="build.ipa"; fi
           echo "ARTIFACT=$artifact" >> "$GITHUB_ENV"
-          npx --yes eas-cli@28.2.0 build \
+          npx --yes --ignore-scripts eas-cli@28.2.0 build \
             --platform "$INPUT_PLATFORM" \
             --profile "$INPUT_PROFILE" \
             --local \
@@ -130,7 +130,7 @@ jobs:
         run: |
           testflight_setup=""
           if [ "$INPUT_PLATFORM" = "ios" ]; then testflight_setup="--auto-testflight-setup"; fi
-          npx --yes eas-cli@28.2.0 submit \
+          npx --yes --ignore-scripts eas-cli@28.2.0 submit \
             --platform "$INPUT_PLATFORM" \
             --profile "$INPUT_PROFILE" \
             --path "./$ARTIFACT" \
