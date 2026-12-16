@@ -25,6 +25,11 @@ on:
         required: false
         type: string
         default: ''
+      clean_native_build:
+        description: Ignore and do not update Android native build caches
+        required: false
+        type: boolean
+        default: false
     secrets:
       EXPO_TOKEN:
         required: true
@@ -63,6 +68,11 @@ on:
         required: false
         type: string
         default: ''
+      clean_native_build:
+        description: Ignore and do not update Android native build caches
+        required: false
+        type: boolean
+        default: false
 
 jobs:
   build-submit:
@@ -81,6 +91,8 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: lts/*
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
 
       - name: Set up Java
         if: ${{ inputs.platform == 'android' }}
@@ -94,6 +106,22 @@ jobs:
         uses: android-actions/setup-android@v4
         with:
           packages: 'platforms;android-36 build-tools;36.0.0 ndk;27.1.12297006 cmake;3.22.1'
+
+      - name: Restore Android native build caches
+        if: ${{ inputs.platform == 'android' && !inputs.clean_native_build }}
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cache/ccache-foodie-android-${{ inputs.profile }}
+            ~/.gradle-foodie-android-${{ inputs.profile }}/caches/build-cache-1
+          key: android-native-build-cache-${{ inputs.profile }}-${{ github.run_id }}
+          restore-keys: android-native-build-cache-${{ inputs.profile }}-
+
+      - name: Install ccache
+        if: ${{ inputs.platform == 'android' }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ccache
 
       - name: Install mobile deps
         working-directory: mobile
@@ -110,9 +138,25 @@ jobs:
           EXPO_PUBLIC_APP_VERSION_LABEL: ${{ inputs.version_label }}
           INPUT_PLATFORM: ${{ inputs.platform }}
           INPUT_PROFILE: ${{ inputs.profile }}
+          INPUT_CLEAN_NATIVE_BUILD: ${{ inputs.clean_native_build }}
         run: |
           artifact="build.aab"
           if [ "$INPUT_PLATFORM" = "ios" ]; then artifact="build.ipa"; fi
+          if [ "$INPUT_PLATFORM" = "android" ]; then
+            export EAS_LOCAL_BUILD_WORKINGDIR="/tmp/runner/eas-build-local-nodejs/foodie-android-$INPUT_PROFILE"
+            rm -rf --one-file-system -- "$EAS_LOCAL_BUILD_WORKINGDIR"
+            if [ "$INPUT_CLEAN_NATIVE_BUILD" = "true" ]; then
+              export CCACHE_DIR="${EAS_LOCAL_BUILD_WORKINGDIR}-clean/ccache"
+              export GRADLE_USER_HOME="${EAS_LOCAL_BUILD_WORKINGDIR}-clean/gradle"
+              rm -rf --one-file-system -- "${EAS_LOCAL_BUILD_WORKINGDIR}-clean"
+            else
+              export CCACHE_DIR="$HOME/.cache/ccache-foodie-android-$INPUT_PROFILE"
+              export GRADLE_USER_HOME="$HOME/.gradle-foodie-android-$INPUT_PROFILE"
+            fi
+            mkdir -p "$CCACHE_DIR" "$GRADLE_USER_HOME"
+            echo "CCACHE_DIR=$CCACHE_DIR" >> "$GITHUB_ENV"
+            export CCACHE_SLOPPINESS="pch_defines,time_macros"
+          fi
           echo "ARTIFACT=$artifact" >> "$GITHUB_ENV"
           npx --yes --ignore-scripts eas-cli@28.2.0 build \
             --platform "$INPUT_PLATFORM" \
@@ -120,6 +164,10 @@ jobs:
             --local \
             --non-interactive \
             --output "./$artifact"
+
+      - name: Show Android compiler cache stats
+        if: ${{ always() && inputs.platform == 'android' }}
+        run: ccache --show-stats || true
 
       - name: Submit store binary
         working-directory: mobile

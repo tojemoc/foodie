@@ -13,6 +13,12 @@
         "POSTHOG_CLI_PROJECT_ID": "393700",
         "POSTHOG_CLI_HOST": "https://eu.posthog.com"
       },
+      "android": {
+        "env": {
+          "EXPO_USE_ANDROID_PRECOMPILED_HEADERS": "1"
+        },
+        "gradleCommand": ":app:bundleRelease --build-cache -PreactNativeArchitectures=armeabi-v7a,arm64-v8a"
+      },
       "autoIncrement": true
     },
     "staging": {
@@ -23,6 +29,12 @@
         "EXPO_PUBLIC_POSTHOG_HOST": "https://eu.posthog.com",
         "POSTHOG_CLI_PROJECT_ID": "393700",
         "POSTHOG_CLI_HOST": "https://eu.posthog.com"
+      },
+      "android": {
+        "env": {
+          "EXPO_USE_ANDROID_PRECOMPILED_HEADERS": "1"
+        },
+        "gradleCommand": ":app:bundleRelease --build-cache -PreactNativeArchitectures=armeabi-v7a,arm64-v8a"
       },
       "autoIncrement": true
     }
