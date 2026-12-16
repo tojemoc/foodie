@@ -79,6 +79,7 @@ jobs:
     runs-on: ${{ inputs.runner }}
     permissions:
       contents: read
+      checks: write
     name: Build and submit ${{ inputs.platform }} (${{ inputs.profile }})
     concurrency:
       group: store-${{ inputs.profile }}-${{ inputs.platform }}
@@ -169,13 +170,15 @@ jobs:
         if: ${{ always() && inputs.platform == 'android' }}
         run: ccache --show-stats || true
 
-      - name: Submit store binary
+      - name: Schedule store submission
+        id: submit
         working-directory: mobile
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
           INPUT_PLATFORM: ${{ inputs.platform }}
           INPUT_PROFILE: ${{ inputs.profile }}
         run: |
+          set -o pipefail
           testflight_setup=""
           if [ "$INPUT_PLATFORM" = "ios" ]; then testflight_setup="--auto-testflight-setup"; fi
           npx --yes --ignore-scripts eas-cli@28.2.0 submit \
@@ -183,8 +186,42 @@ jobs:
             --profile "$INPUT_PROFILE" \
             --path "./$ARTIFACT" \
             --non-interactive \
-            --wait \
-            $testflight_setup
+            --no-wait \
+            $testflight_setup \
+            2>&1 | tee submit.log
+          submission_url=$(node -e 'const fs=require("node:fs"); const text=fs.readFileSync("submit.log","utf8").replace(/\u001b\[[0-9;]*m/g,""); const match=text.match(/https:\/\/expo\.dev\/[^\s]+\/submissions\/[0-9a-f-]{36}/); if(!match) process.exit(1); console.log(match[0]);')
+          submission_id="${submission_url##*/}"
+          echo "submission_id=$submission_id" >> "$GITHUB_OUTPUT"
+          echo "submission_url=$submission_url" >> "$GITHUB_OUTPUT"
+
+      - name: Create pending submission check
+        if: ${{ steps.submit.outputs.submission_id != '' }}
+        uses: actions/github-script@v9
+        env:
+          INPUT_PLATFORM: ${{ inputs.platform }}
+          INPUT_PROFILE: ${{ inputs.profile }}
+          SUBMISSION_ID: ${{ steps.submit.outputs.submission_id }}
+          SUBMISSION_URL: ${{ steps.submit.outputs.submission_url }}
+        with:
+          script: |
+            const platform = process.env.INPUT_PLATFORM;
+            const profile = process.env.INPUT_PROFILE;
+            const submissionUrl = process.env.SUBMISSION_URL;
+            await github.rest.checks.create({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              name: `EAS Submit / ${platform} (${profile})`,
+              head_sha: context.sha,
+              status: 'in_progress',
+              external_id: process.env.SUBMISSION_ID,
+              details_url: submissionUrl,
+              started_at: new Date().toISOString(),
+              output: {
+                title: 'Submission accepted by EAS',
+                summary: 'EAS accepted the archive. This check remains pending until the scheduled checker observes the final submission state.',
+                text: `[Open the EAS submission](${submissionUrl})`,
+              },
+            });
 
       - name: Upload store binary artifact
         if: always()

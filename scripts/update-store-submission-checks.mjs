@@ -1,0 +1,117 @@
+#!/usr/bin/env node
+import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const mobileDir = fileURLToPath(new URL('../mobile/', import.meta.url));
+
+export function terminalConclusion(status) {
+  const normalized = String(status ?? '').replaceAll('_', '-').toLowerCase();
+  if (normalized === 'finished') return 'success';
+  if (normalized === 'errored') return 'failure';
+  if (normalized === 'canceled' || normalized === 'cancelled') return 'cancelled';
+  return null;
+}
+
+export function completionOutput(conclusion, submission) {
+  const errorCode = submission?.error?.errorCode;
+  if (conclusion === 'success') {
+    return {
+      title: 'EAS submission finished',
+      summary: 'EAS Submit completed successfully.',
+    };
+  }
+  if (conclusion === 'cancelled') {
+    return {
+      title: 'EAS submission canceled',
+      summary: 'EAS Submit was canceled. Open the submission for details.',
+    };
+  }
+  return {
+    title: 'EAS submission failed',
+    summary: `EAS Submit reported an error${errorCode ? ` (${errorCode})` : ''}. Open the submission for details.`,
+  };
+}
+
+function viewSubmission(submissionId) {
+  try {
+    const stdout = execFileSync(
+      'npx',
+      ['--yes', '--ignore-scripts', 'eas-cli@28.2.0', 'submit:view', submissionId, '--json'],
+      {
+        cwd: mobileDir,
+        encoding: 'utf8',
+        maxBuffer: 10 * 1024 * 1024,
+      }
+    );
+    return JSON.parse(stdout);
+  } catch {
+    throw new Error('eas submit:view failed');
+  }
+}
+
+async function updateCheckRun(pending, conclusion, submission) {
+  const repository = process.env.GITHUB_REPOSITORY;
+  const token = process.env.GITHUB_TOKEN;
+  if (!repository || !token) throw new Error('GITHUB_REPOSITORY and GITHUB_TOKEN are required');
+
+  const apiUrl = process.env.GITHUB_API_URL ?? 'https://api.github.com';
+  const response = await fetch(`${apiUrl}/repos/${repository}/check-runs/${pending.checkRunId}`, {
+    method: 'PATCH',
+    headers: {
+      accept: 'application/vnd.github+json',
+      authorization: `Bearer ${token}`,
+      'content-type': 'application/json',
+      'x-github-api-version': '2022-11-28',
+    },
+    body: JSON.stringify({
+      status: 'completed',
+      conclusion,
+      completed_at: new Date().toISOString(),
+      output: completionOutput(conclusion, submission),
+    }),
+  });
+
+  if (!response.ok) {
+    throw new Error(`GitHub check update failed with HTTP ${response.status}`);
+  }
+}
+
+async function main() {
+  const [pendingPath] = process.argv.slice(2);
+  if (!pendingPath) throw new Error('Usage: update-store-submission-checks.mjs <pending-json>');
+  const pending = JSON.parse(readFileSync(pendingPath, 'utf8'));
+  if (!Array.isArray(pending)) throw new Error('Pending submission file must contain an array');
+
+  let completed = 0;
+  let waiting = 0;
+  let failures = 0;
+
+  for (const item of pending) {
+    try {
+      const submission = viewSubmission(item.submissionId);
+      const conclusion = terminalConclusion(submission.status);
+      if (!conclusion) {
+        waiting += 1;
+        console.log(`${item.name}: still ${String(submission.status).toLowerCase().replaceAll('_', '-')}`);
+        continue;
+      }
+      await updateCheckRun(item, conclusion, submission);
+      completed += 1;
+      console.log(`${item.name}: marked ${conclusion}`);
+    } catch (error) {
+      failures += 1;
+      console.error(`${item.name}: ${error.message}`);
+    }
+  }
+
+  console.log(`Submission checks: ${completed} completed, ${waiting} waiting, ${failures} failed`);
+  if (failures) process.exitCode = 1;
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch((error) => {
+    console.error(error.message);
+    process.exitCode = 1;
+  });
+}

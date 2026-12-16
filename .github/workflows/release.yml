@@ -149,6 +149,7 @@ jobs:
       - deploy-frontend-production
     permissions:
       contents: read
+      checks: write
     uses: ./.github/workflows/store-build-submit.yml
     with:
       platform: android
@@ -167,6 +168,7 @@ jobs:
       - deploy-frontend-production
     permissions:
       contents: read
+      checks: write
     uses: ./.github/workflows/store-build-submit.yml
     with:
       platform: ios

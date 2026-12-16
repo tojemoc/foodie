@@ -69,6 +69,7 @@ jobs:
     needs: version
     permissions:
       contents: read
+      checks: write
     uses: ./.github/workflows/store-build-submit.yml
     with:
       platform: android
@@ -86,6 +87,7 @@ jobs:
     needs: version
     permissions:
       contents: read
+      checks: write
     uses: ./.github/workflows/store-build-submit.yml
     with:
       platform: ios

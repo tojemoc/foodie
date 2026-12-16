@@ -1,0 +1,83 @@
+name: Store Submission Status
+
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+  checks: write
+
+concurrency:
+  group: store-submit-status
+  cancel-in-progress: true
+
+jobs:
+  update-checks:
+    name: Update EAS submission checks
+    runs-on: self-hosted
+    steps:
+      - name: Find pending submission checks
+        id: pending
+        uses: actions/github-script@v9
+        with:
+          script: |
+            const fs = require('fs');
+            const pendingPath = `${process.env.RUNNER_TEMP}/pending-store-submissions.json`;
+            const { owner, repo } = context.repo;
+            const runs = await github.rest.actions.listWorkflowRunsForRepo({
+              owner,
+              repo,
+              per_page: 30,
+            });
+            const refs = [...new Set(runs.data.workflow_runs.map((run) => run.head_sha).filter(Boolean))];
+            const pending = [];
+
+            for (const ref of refs) {
+              const checkRuns = await github.paginate(github.rest.checks.listForRef, {
+                owner,
+                repo,
+                ref,
+                per_page: 100,
+              });
+              for (const check of checkRuns) {
+                if (!check.name.startsWith('EAS Submit /') || check.status === 'completed' || !check.external_id) {
+                  continue;
+                }
+                pending.push({
+                  checkRunId: check.id,
+                  name: check.name,
+                  submissionId: check.external_id,
+                });
+              }
+            }
+
+            fs.writeFileSync(pendingPath, JSON.stringify(pending));
+            core.setOutput('count', pending.length);
+            core.info(`Found ${pending.length} pending EAS submission checks`);
+
+      - uses: useblacksmith/checkout@v1
+        if: ${{ steps.pending.outputs.count != '0' }}
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        if: ${{ steps.pending.outputs.count != '0' }}
+        with:
+          node-version: lts/*
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+
+      - name: Install mobile deps
+        if: ${{ steps.pending.outputs.count != '0' }}
+        working-directory: mobile
+        run: npm ci
+
+      - name: Finalize completed submission checks
+        if: ${{ steps.pending.outputs.count != '0' }}
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/update-store-submission-checks.mjs "$RUNNER_TEMP/pending-store-submissions.json"
