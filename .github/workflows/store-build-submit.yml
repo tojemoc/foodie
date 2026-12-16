@@ -81,6 +81,8 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: lts/*
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
 
       - name: Set up Java
         if: ${{ inputs.platform == 'android' }}
@@ -94,6 +96,22 @@ jobs:
         uses: android-actions/setup-android@v4
         with:
           packages: 'platforms;android-36 build-tools;36.0.0 ndk;27.1.12297006 cmake;3.22.1'
+
+      - name: Restore Android native build caches
+        if: ${{ inputs.platform == 'android' }}
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cache/ccache
+            ~/.gradle/caches/build-cache-1
+          key: android-native-build-cache-${{ github.run_id }}
+          restore-keys: android-native-build-cache-
+
+      - name: Install ccache
+        if: ${{ inputs.platform == 'android' }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ccache
 
       - name: Install mobile deps
         working-directory: mobile
@@ -113,6 +131,9 @@ jobs:
         run: |
           artifact="build.aab"
           if [ "$INPUT_PLATFORM" = "ios" ]; then artifact="build.ipa"; fi
+          if [ "$INPUT_PLATFORM" = "android" ]; then
+            export EAS_LOCAL_BUILD_WORKINGDIR="/tmp/runner/eas-build-local-nodejs/foodie-android-$INPUT_PROFILE"
+          fi
           echo "ARTIFACT=$artifact" >> "$GITHUB_ENV"
           npx --yes --ignore-scripts eas-cli@28.2.0 build \
             --platform "$INPUT_PLATFORM" \
@@ -120,6 +141,10 @@ jobs:
             --local \
             --non-interactive \
             --output "./$artifact"
+
+      - name: Show Android compiler cache stats
+        if: ${{ always() && inputs.platform == 'android' }}
+        run: ccache --show-stats || true
 
       - name: Submit store binary
         working-directory: mobile
