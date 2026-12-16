@@ -108,13 +108,15 @@ jobs:
           EAS_BUILD_NO_EXPO_GO_WARNING: 'true'
           APP_BASE_VERSION: ${{ inputs.base_version }}
           EXPO_PUBLIC_APP_VERSION_LABEL: ${{ inputs.version_label }}
+          INPUT_PLATFORM: ${{ inputs.platform }}
+          INPUT_PROFILE: ${{ inputs.profile }}
         run: |
           artifact="build.aab"
-          if [ "${{ inputs.platform }}" = "ios" ]; then artifact="build.ipa"; fi
+          if [ "$INPUT_PLATFORM" = "ios" ]; then artifact="build.ipa"; fi
           echo "ARTIFACT=$artifact" >> "$GITHUB_ENV"
-          npx --yes eas-cli@28.2.0 build \
-            --platform "${{ inputs.platform }}" \
-            --profile "${{ inputs.profile }}" \
+          npx --yes --ignore-scripts eas-cli@28.2.0 build \
+            --platform "$INPUT_PLATFORM" \
+            --profile "$INPUT_PROFILE" \
             --local \
             --non-interactive \
             --output "./$artifact"
@@ -123,12 +125,14 @@ jobs:
         working-directory: mobile
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          INPUT_PLATFORM: ${{ inputs.platform }}
+          INPUT_PROFILE: ${{ inputs.profile }}
         run: |
           testflight_setup=""
-          if [ "${{ inputs.platform }}" = "ios" ]; then testflight_setup="--auto-testflight-setup"; fi
-          npx --yes eas-cli@28.2.0 submit \
-            --platform "${{ inputs.platform }}" \
-            --profile "${{ inputs.profile }}" \
+          if [ "$INPUT_PLATFORM" = "ios" ]; then testflight_setup="--auto-testflight-setup"; fi
+          npx --yes --ignore-scripts eas-cli@28.2.0 submit \
+            --platform "$INPUT_PLATFORM" \
+            --profile "$INPUT_PROFILE" \
             --path "./$ARTIFACT" \
             --non-interactive \
             --wait \
