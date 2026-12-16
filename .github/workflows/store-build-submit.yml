@@ -133,6 +133,8 @@ jobs:
           if [ "$INPUT_PLATFORM" = "ios" ]; then artifact="build.ipa"; fi
           if [ "$INPUT_PLATFORM" = "android" ]; then
             export EAS_LOCAL_BUILD_WORKINGDIR="/tmp/runner/eas-build-local-nodejs/foodie-android-$INPUT_PROFILE"
+            rm -rf --one-file-system -- "$EAS_LOCAL_BUILD_WORKINGDIR"
+            export CCACHE_SLOPPINESS="pch_defines,time_macros"
           fi
           echo "ARTIFACT=$artifact" >> "$GITHUB_ENV"
           npx --yes --ignore-scripts eas-cli@28.2.0 build \
