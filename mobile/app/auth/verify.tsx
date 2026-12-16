@@ -100,7 +100,8 @@ export default function VerifyScreen() {
         setError(res.error ?? 'Verification failed');
         return;
       }
-      router.dismissTo('/');
+      router.dismissAll();
+      router.replace('/');
     } finally {
       verifyingRef.current = false;
       setLoading(false);

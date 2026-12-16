@@ -95,7 +95,8 @@ export default function AuthScreen() {
         setError(res.error ?? 'Verification failed');
         return;
       }
-      router.dismissTo('/');
+      router.dismissAll();
+      router.replace('/');
     } catch {
       setError('Verification failed');
     } finally {
@@ -144,7 +145,8 @@ export default function AuthScreen() {
             variant="ghost"
             onPress={() => {
               continueOffline();
-              router.dismissTo('/');
+              router.dismissAll();
+              router.replace('/');
             }}
           />
           <Button
