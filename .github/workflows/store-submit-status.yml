@@ -27,12 +27,15 @@ jobs:
             const fs = require('fs');
             const pendingPath = `${process.env.RUNNER_TEMP}/pending-store-submissions.json`;
             const { owner, repo } = context.repo;
-            const runs = await github.rest.actions.listWorkflowRunsForRepo({
+            const since = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+            const runs = await github.paginate(github.rest.actions.listWorkflowRunsForRepo, {
               owner,
               repo,
-              per_page: 30,
+              created: `>=${since}`,
+              event: 'workflow_dispatch',
+              per_page: 100,
             });
-            const refs = [...new Set(runs.data.workflow_runs.map((run) => run.head_sha).filter(Boolean))];
+            const refs = [...new Set(runs.map((run) => run.head_sha).filter(Boolean))];
             const pending = [];
 
             for (const ref of refs) {
