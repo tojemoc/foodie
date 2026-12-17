@@ -1,0 +1,192 @@
+name: Store Submission Status
+
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+    - cron: '17 3 * * *'
+
+permissions:
+  contents: read
+  actions: write
+  checks: write
+
+concurrency:
+  group: store-submit-status-${{ github.event.schedule == '17 3 * * *' && 'daily' || 'poll' }}
+  cancel-in-progress: true
+
+jobs:
+  update-checks:
+    name: Update EAS submission checks
+    runs-on: self-hosted
+    steps:
+      - name: Find pending submission checks
+        id: pending
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
+        with:
+          script: |
+            const fs = require('fs');
+            const pendingPath = `${process.env.RUNNER_TEMP}/pending-store-submissions.json`;
+            const { owner, repo } = context.repo;
+            const producerFiles = ['store-build-submit.yml', 'release.yml', 'store-testing.yml'];
+            const reusableProducer = `${owner}/${repo}/.github/workflows/store-build-submit.yml@`;
+            const submissionPattern = /^[0-9a-f-]{36}$/;
+            const fullReconcile = context.payload.schedule === '17 3 * * *';
+            const runCache = new Map();
+            const pendingByCheckId = new Map();
+
+            function workflowFile(run) {
+              return (run.path || '').split('@')[0].replace(/^\.github\/workflows\//, '');
+            }
+
+            function isProducerRun(run) {
+              if (!run || run.event !== 'workflow_dispatch') return false;
+              const file = workflowFile(run);
+              if (!producerFiles.includes(file)) return false;
+              if (file === 'store-build-submit.yml') return true;
+              return (run.referenced_workflows ?? []).some((workflow) =>
+                workflow.path?.startsWith(reusableProducer) && workflow.sha === run.head_sha
+              );
+            }
+
+            function matchingCheck(check, submissionId, headSha) {
+              return check &&
+                check.name.startsWith('EAS Submit /') &&
+                check.external_id === submissionId &&
+                submissionPattern.test(submissionId) &&
+                check.head_sha === headSha &&
+                check.app?.slug === 'github-actions';
+            }
+
+            function hasFinalSubmissionResult(check) {
+              return [
+                'EAS submission finished',
+                'EAS submission failed',
+                'EAS submission canceled',
+              ].includes(check.output?.title);
+            }
+
+            function usableCheck(check, submissionId, headSha) {
+              return matchingCheck(check, submissionId, headSha) && !hasFinalSubmissionResult(check);
+            }
+
+            async function producerRun(runId) {
+              if (runCache.has(runId)) return runCache.get(runId);
+              let verified = null;
+              try {
+                const { data: run } = await github.rest.actions.getWorkflowRun({ owner, repo, run_id: runId });
+                if (isProducerRun(run)) verified = run;
+              } catch (error) {
+                core.warning(`Could not verify artifact workflow run ${runId}: ${error.message}`);
+              }
+              runCache.set(runId, verified);
+              return verified;
+            }
+
+            async function addArtifactCandidate(artifact) {
+              const match = /^eas-submission-active-(\d+)-([0-9a-f-]{36})$/.exec(artifact.name);
+              if (!match) return;
+              const checkRunId = Number(match[1]);
+              const submissionId = match[2];
+              const runRef = artifact.workflow_run;
+              if (!runRef || runRef.repository_id !== runRef.head_repository_id) return;
+              const run = await producerRun(runRef.id);
+              if (!run || run.head_sha !== runRef.head_sha) return;
+
+              try {
+                const { data: check } = await github.rest.checks.get({ owner, repo, check_run_id: checkRunId });
+                if (!matchingCheck(check, submissionId, run.head_sha)) return;
+                if (check.status === 'completed' && hasFinalSubmissionResult(check)) {
+                  await github.rest.actions.deleteArtifact({ owner, repo, artifact_id: artifact.id });
+                  return;
+                }
+                pendingByCheckId.set(check.id, {
+                  artifactId: artifact.id,
+                  checkRunId: check.id,
+                  headSha: run.head_sha,
+                  name: check.name,
+                  submissionId,
+                });
+              } catch {
+                core.warning(`Could not process submission ledger artifact ${artifact.name}`);
+              }
+            }
+
+            function addCheckCandidate(check) {
+              if (!usableCheck(check, check.external_id, check.head_sha) || pendingByCheckId.has(check.id)) return;
+              pendingByCheckId.set(check.id, {
+                artifactId: null,
+                checkRunId: check.id,
+                headSha: check.head_sha,
+                name: check.name,
+                submissionId: check.external_id,
+              });
+            }
+
+            const artifacts = await github.paginate(github.rest.actions.listArtifactsForRepo, {
+              owner,
+              repo,
+              per_page: 100,
+            });
+            for (const artifact of artifacts) {
+              await addArtifactCandidate(artifact);
+            }
+
+            // The ledger artifact is registered just after check creation. Scanning a few recent
+            // producer runs recovers checks orphaned by cancellation in that small handoff window;
+            // the once-daily schedule reconciles all producer history for older cases.
+            const refs = new Set();
+            for (const file of producerFiles) {
+              const params = {
+                owner,
+                repo,
+                workflow_id: file,
+                event: 'workflow_dispatch',
+                per_page: fullReconcile ? 100 : 5,
+              };
+              const runs = fullReconcile
+                ? await github.paginate(github.rest.actions.listWorkflowRuns, params)
+                : (await github.rest.actions.listWorkflowRuns(params)).data.workflow_runs;
+              for (const run of runs) {
+                if (isProducerRun(run)) refs.add(run.head_sha);
+              }
+            }
+
+            for (const ref of refs) {
+              const checkRuns = await github.paginate(github.rest.checks.listForRef, {
+                owner,
+                repo,
+                ref,
+                filter: 'all',
+                per_page: 100,
+              });
+              for (const check of checkRuns) addCheckCandidate(check);
+            }
+
+            const pending = [...pendingByCheckId.values()];
+            fs.writeFileSync(pendingPath, JSON.stringify(pending));
+            core.setOutput('count', pending.length);
+            core.info(`Found ${pending.length} pending EAS submission checks (${refs.size} producer refs reconciled)`);
+
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8
+        if: ${{ steps.pending.outputs.count != '0' }}
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        if: ${{ steps.pending.outputs.count != '0' }}
+        with:
+          node-version: lts/*
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+
+      - name: Install mobile deps
+        if: ${{ steps.pending.outputs.count != '0' }}
+        working-directory: mobile
+        run: npm ci --ignore-scripts
+
+      - name: Finalize completed submission checks
+        if: ${{ steps.pending.outputs.count != '0' }}
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/update-store-submission-checks.mjs "$RUNNER_TEMP/pending-store-submissions.json"
