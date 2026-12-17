@@ -17,6 +17,7 @@ concurrency:
 jobs:
   update-checks:
     name: Update EAS submission checks
+    if: github.ref == 'refs/heads/main'
     runs-on: self-hosted
     steps:
       - name: Find pending submission checks
