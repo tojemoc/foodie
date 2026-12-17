@@ -11,7 +11,7 @@ permissions:
   checks: write
 
 concurrency:
-  group: store-submit-status
+  group: store-submit-status-${{ github.event.schedule == '17 3 * * *' && 'daily' || 'poll' }}
   cancel-in-progress: true
 
 jobs:
