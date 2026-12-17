@@ -45,6 +45,25 @@ export function hasFinalSubmissionResult(checkRun) {
   return finalSubmissionTitleSet.has(checkRun?.output?.title);
 }
 
+export function expoCliEnv(env = process.env) {
+  const childEnv = { CI: 'true' };
+  for (const key of [
+    'EXPO_TOKEN',
+    'HOME',
+    'PATH',
+    'TMPDIR',
+    'HTTP_PROXY',
+    'HTTPS_PROXY',
+    'NO_PROXY',
+    'http_proxy',
+    'https_proxy',
+    'no_proxy',
+  ]) {
+    if (env[key] !== undefined) childEnv[key] = env[key];
+  }
+  return childEnv;
+}
+
 function viewSubmission(submissionId) {
   try {
     const stdout = execFileSync(
@@ -53,7 +72,9 @@ function viewSubmission(submissionId) {
       {
         cwd: mobileDir,
         encoding: 'utf8',
+        env: expoCliEnv(),
         maxBuffer: 10 * 1024 * 1024,
+        timeout: 60_000,
       }
     );
     return JSON.parse(stdout);

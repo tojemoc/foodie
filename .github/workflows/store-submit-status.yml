@@ -3,7 +3,7 @@ name: Store Submission Status
 on:
   schedule:
     - cron: '*/10 * * * *'
-  workflow_dispatch:
+    - cron: '17 3 * * *'
 
 permissions:
   contents: read
@@ -17,7 +17,6 @@ concurrency:
 jobs:
   update-checks:
     name: Update EAS submission checks
-    if: github.ref == 'refs/heads/main'
     runs-on: self-hosted
     steps:
       - name: Find pending submission checks
@@ -31,7 +30,7 @@ jobs:
             const producerFiles = ['store-build-submit.yml', 'release.yml', 'store-testing.yml'];
             const reusableProducer = `${owner}/${repo}/.github/workflows/store-build-submit.yml@`;
             const submissionPattern = /^[0-9a-f-]{36}$/;
-            const fullReconcile = context.eventName === 'workflow_dispatch';
+            const fullReconcile = context.payload.schedule === '17 3 * * *';
             const runCache = new Map();
             const pendingByCheckId = new Map();
 
@@ -134,7 +133,7 @@ jobs:
 
             // The ledger artifact is registered just after check creation. Scanning a few recent
             // producer runs recovers checks orphaned by cancellation in that small handoff window;
-            // manual dispatches reconcile all producer history for older cases.
+            // the once-daily schedule reconciles all producer history for older cases.
             const refs = new Set();
             for (const file of producerFiles) {
               const params = {

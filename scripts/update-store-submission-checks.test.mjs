@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { assertCheckBinding, completionOutput, hasFinalSubmissionResult, terminalConclusion } from './update-store-submission-checks.mjs';
+import { assertCheckBinding, completionOutput, expoCliEnv, hasFinalSubmissionResult, terminalConclusion } from './update-store-submission-checks.mjs';
 
 test('maps terminal EAS submission states to GitHub check conclusions', () => {
   assert.equal(terminalConclusion('FINISHED'), 'success');
@@ -39,4 +39,19 @@ test('only known EAS result output counts as a final submission result', () => {
   assert.equal(hasFinalSubmissionResult({ output: { title: completionOutput('cancelled').title } }), true);
   assert.equal(hasFinalSubmissionResult({ output: { title: 'Submission accepted by EAS' } }), false);
   assert.equal(hasFinalSubmissionResult({ output: null }), false);
+});
+
+test('Expo CLI environment excludes GitHub and runner credentials', () => {
+  const env = expoCliEnv({
+    EXPO_TOKEN: 'expo-token',
+    GITHUB_TOKEN: 'github-token',
+    ACTIONS_RUNTIME_TOKEN: 'runtime-token',
+    HOME: '/home/test',
+    PATH: '/fixed/bin',
+  });
+  assert.equal(env.EXPO_TOKEN, 'expo-token');
+  assert.equal(env.HOME, '/home/test');
+  assert.equal(env.PATH, '/fixed/bin');
+  assert.equal('GITHUB_TOKEN' in env, false);
+  assert.equal('ACTIONS_RUNTIME_TOKEN' in env, false);
 });
