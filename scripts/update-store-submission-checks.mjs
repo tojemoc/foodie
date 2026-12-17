@@ -6,6 +6,12 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const mobileDir = fileURLToPath(new URL('../mobile/', import.meta.url));
 const npxPath = join(dirname(process.execPath), process.platform === 'win32' ? 'npx.cmd' : 'npx');
+const finalSubmissionTitles = {
+  success: 'EAS submission finished',
+  failure: 'EAS submission failed',
+  cancelled: 'EAS submission canceled',
+};
+const finalSubmissionTitleSet = new Set(Object.values(finalSubmissionTitles));
 
 export function terminalConclusion(status) {
   const normalized = String(status ?? '').replaceAll('_', '-').toLowerCase();
@@ -19,20 +25,24 @@ export function completionOutput(conclusion, submission) {
   const errorCode = submission?.error?.errorCode;
   if (conclusion === 'success') {
     return {
-      title: 'EAS submission finished',
+      title: finalSubmissionTitles.success,
       summary: 'EAS Submit completed successfully.',
     };
   }
   if (conclusion === 'cancelled') {
     return {
-      title: 'EAS submission canceled',
+      title: finalSubmissionTitles.cancelled,
       summary: 'EAS Submit was canceled. Open the submission for details.',
     };
   }
   return {
-    title: 'EAS submission failed',
+    title: finalSubmissionTitles.failure,
     summary: `EAS Submit reported an error${errorCode ? ` (${errorCode})` : ''}. Open the submission for details.`,
   };
+}
+
+export function hasFinalSubmissionResult(checkRun) {
+  return finalSubmissionTitleSet.has(checkRun?.output?.title);
 }
 
 function viewSubmission(submissionId) {
@@ -125,7 +135,7 @@ async function main() {
     try {
       const checkRun = await getCheckRun(item);
       assertCheckBinding(checkRun, item);
-      if (checkRun.status === 'completed') {
+      if (checkRun.status === 'completed' && hasFinalSubmissionResult(checkRun)) {
         if (item.artifactId) await deleteArtifact(item);
         completed += 1;
         console.log(`${item.name}: already completed`);

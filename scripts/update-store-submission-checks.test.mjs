@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { assertCheckBinding, completionOutput, terminalConclusion } from './update-store-submission-checks.mjs';
+import { assertCheckBinding, completionOutput, hasFinalSubmissionResult, terminalConclusion } from './update-store-submission-checks.mjs';
 
 test('maps terminal EAS submission states to GitHub check conclusions', () => {
   assert.equal(terminalConclusion('FINISHED'), 'success');
@@ -31,4 +31,12 @@ test('check binding requires the same submission, commit, and GitHub Actions app
     head_sha: 'sha-1',
     app: { slug: 'github-actions' },
   }, pending), /does not match/);
+});
+
+test('only known EAS result output counts as a final submission result', () => {
+  assert.equal(hasFinalSubmissionResult({ output: { title: completionOutput('success').title } }), true);
+  assert.equal(hasFinalSubmissionResult({ output: { title: completionOutput('failure').title } }), true);
+  assert.equal(hasFinalSubmissionResult({ output: { title: completionOutput('cancelled').title } }), true);
+  assert.equal(hasFinalSubmissionResult({ output: { title: 'Submission accepted by EAS' } }), false);
+  assert.equal(hasFinalSubmissionResult({ output: null }), false);
 });

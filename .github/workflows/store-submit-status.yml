@@ -58,8 +58,16 @@ jobs:
                 check.app?.slug === 'github-actions';
             }
 
+            function hasFinalSubmissionResult(check) {
+              return [
+                'EAS submission finished',
+                'EAS submission failed',
+                'EAS submission canceled',
+              ].includes(check.output?.title);
+            }
+
             function usableCheck(check, submissionId, headSha) {
-              return matchingCheck(check, submissionId, headSha) && check.status !== 'completed';
+              return matchingCheck(check, submissionId, headSha) && !hasFinalSubmissionResult(check);
             }
 
             async function producerRun(runId) {
@@ -88,7 +96,7 @@ jobs:
               try {
                 const { data: check } = await github.rest.checks.get({ owner, repo, check_run_id: checkRunId });
                 if (!matchingCheck(check, submissionId, run.head_sha)) return;
-                if (check.status === 'completed') {
+                if (check.status === 'completed' && hasFinalSubmissionResult(check)) {
                   await github.rest.actions.deleteArtifact({ owner, repo, artifact_id: artifact.id });
                   return;
                 }
