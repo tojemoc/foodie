@@ -157,6 +157,7 @@ jobs:
                 owner,
                 repo,
                 ref,
+                filter: 'all',
                 per_page: 100,
               });
               for (const check of checkRuns) addCheckCandidate(check);
