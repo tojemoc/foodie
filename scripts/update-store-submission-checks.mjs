@@ -70,6 +70,24 @@ async function githubRequest(path, options = {}) {
   });
 }
 
+async function getCheckRun(pending) {
+  const response = await githubRequest(`/check-runs/${pending.checkRunId}`);
+  if (!response.ok) {
+    throw new Error(`GitHub check lookup failed with HTTP ${response.status}`);
+  }
+  return response.json();
+}
+
+export function assertCheckBinding(checkRun, pending) {
+  if (
+    checkRun.external_id !== pending.submissionId ||
+    checkRun.head_sha !== pending.headSha ||
+    checkRun.app?.slug !== 'github-actions'
+  ) {
+    throw new Error('GitHub check does not match the verified submission');
+  }
+}
+
 async function updateCheckRun(pending, conclusion, submission) {
   const response = await githubRequest(`/check-runs/${pending.checkRunId}`, {
     method: 'PATCH',
@@ -105,6 +123,15 @@ async function main() {
 
   for (const item of pending) {
     try {
+      const checkRun = await getCheckRun(item);
+      assertCheckBinding(checkRun, item);
+      if (checkRun.status === 'completed') {
+        if (item.artifactId) await deleteArtifact(item);
+        completed += 1;
+        console.log(`${item.name}: already completed`);
+        continue;
+      }
+
       const submission = viewSubmission(item.submissionId);
       const conclusion = terminalConclusion(submission.status);
       if (!conclusion) {
@@ -113,7 +140,7 @@ async function main() {
         continue;
       }
       await updateCheckRun(item, conclusion, submission);
-      await deleteArtifact(item);
+      if (item.artifactId) await deleteArtifact(item);
       completed += 1;
       console.log(`${item.name}: marked ${conclusion}`);
     } catch (error) {

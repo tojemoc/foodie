@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { completionOutput, terminalConclusion } from './update-store-submission-checks.mjs';
+import { assertCheckBinding, completionOutput, terminalConclusion } from './update-store-submission-checks.mjs';
 
 test('maps terminal EAS submission states to GitHub check conclusions', () => {
   assert.equal(terminalConclusion('FINISHED'), 'success');
@@ -17,4 +17,18 @@ test('failure output keeps the error code but not the free-text error', () => {
   });
   assert.match(output.summary, /SUBMISSION_FAILED/);
   assert.doesNotMatch(output.summary, /private diagnostic text/);
+});
+
+test('check binding requires the same submission, commit, and GitHub Actions app', () => {
+  const pending = { submissionId: 'submission-1', headSha: 'sha-1' };
+  assert.doesNotThrow(() => assertCheckBinding({
+    external_id: 'submission-1',
+    head_sha: 'sha-1',
+    app: { slug: 'github-actions' },
+  }, pending));
+  assert.throws(() => assertCheckBinding({
+    external_id: 'submission-2',
+    head_sha: 'sha-1',
+    app: { slug: 'github-actions' },
+  }, pending), /does not match/);
 });
