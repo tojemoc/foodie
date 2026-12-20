@@ -68,6 +68,8 @@ jobs:
         env:
           EXPO_PUBLIC_API_URL: https://foodie-api-staging.tjm.sk
           EXPO_PUBLIC_APP_ENV: staging
+          EXPO_PUBLIC_POSTHOG_API_KEY: ${{ secrets.EXPO_PUBLIC_POSTHOG_API_KEY }}
+          EXPO_PUBLIC_POSTHOG_HOST: ${{ vars.EXPO_PUBLIC_POSTHOG_HOST }}
 
       - name: Deploy to Cloudflare Pages (staging)
         uses: cloudflare/wrangler-action@v4
