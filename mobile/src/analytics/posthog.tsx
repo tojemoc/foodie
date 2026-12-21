@@ -18,7 +18,7 @@ export function AnalyticsProvider({ children }: { children: ReactNode }) {
           captureTouches: false,
           captureLog: false,
           captureNetworkTelemetry: false,
-          maskAllTextInputs: true,
+          maskAllTextInputs: false,
           maskAllImages: true,
           maskAllSandboxedViews: true,
         },
