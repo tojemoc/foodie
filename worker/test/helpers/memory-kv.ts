@@ -18,7 +18,7 @@ export class MemoryKV {
   async list({ prefix, cursor, limit }: { prefix: string; cursor?: string; limit?: number }) {
     const names = [...this.data.keys()]
       .filter((name) => name.startsWith(prefix))
-      .sort();
+      .sort((a, b) => a.localeCompare(b));
     const start = cursor ? Number(cursor) : 0;
     const page = names.slice(start, limit ? start + limit : undefined);
     const end = start + page.length;
