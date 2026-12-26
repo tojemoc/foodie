@@ -20,6 +20,7 @@ import {
   putTombstones,
 } from '../src/lib/kv.ts';
 import type { User } from '../src/types.ts';
+import { MemoryKV, seed } from './helpers/memory-kv.ts';
 
 const envWithUser = (user: unknown) => ({
   FOODIE_KV: { get: async () => user },
@@ -76,31 +77,6 @@ describe('mergeItemsByVersion', () => {
 });
 
 
-class MemoryKV {
-  data = new Map<string, string>();
-
-  async get(key: string, type?: string) {
-    const value = this.data.get(key);
-    if (value === undefined) return null;
-    return type === 'json' ? JSON.parse(value) : value;
-  }
-
-  async put(key: string, value: string) {
-    this.data.set(key, value);
-  }
-
-  async delete(key: string) {
-    this.data.delete(key);
-  }
-
-  async list({ prefix }: { prefix: string }) {
-    return {
-      keys: [...this.data.keys()].filter((name) => name.startsWith(prefix)).map((name) => ({ name })),
-      list_complete: true,
-    };
-  }
-}
-
 class GatedFenceKV extends MemoryKV {
   releaseFence!: () => void;
   fenceGate = new Promise<void>((resolve) => {
@@ -130,10 +106,6 @@ class GatedFenceKV extends MemoryKV {
 
 function envWith(kv: MemoryKV) {
   return { FOODIE_KV: kv, JWT_SECRET: 'test-secret' } as never;
-}
-
-function seed(kv: MemoryKV, key: string, value: unknown) {
-  kv.data.set(key, typeof value === 'string' ? value : JSON.stringify(value));
 }
 
 function importedBackupKey(code: string, id: string, updatedAt: string): string {

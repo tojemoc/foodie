@@ -2,42 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { buildExpiryPushBody, buildExpiryPushPayload, digestDeliveryEnabled, filterExpiringSoon, localClock, runExpiryDigest } from '../src/scheduled/expiry-digest.ts';
 import type { Item } from '../src/types.ts';
-
-class MemoryKV {
-  data = new Map<string, string>();
-
-  async get(key: string, type?: string) {
-    const value = this.data.get(key);
-    if (value === undefined) return null;
-    return type === 'json' ? JSON.parse(value) : value;
-  }
-
-  async put(key: string, value: string) {
-    this.data.set(key, value);
-  }
-
-  async delete(key: string) {
-    this.data.delete(key);
-  }
-
-  async list({ prefix, cursor, limit }: { prefix: string; cursor?: string; limit?: number }) {
-    const names = [...this.data.keys()]
-      .filter((name) => name.startsWith(prefix))
-      .sort();
-    const start = cursor ? Number(cursor) : 0;
-    const page = names.slice(start, limit ? start + limit : undefined);
-    const end = start + page.length;
-    return {
-      keys: page.map((name) => ({ name })),
-      list_complete: end >= names.length,
-      cursor: String(end),
-    };
-  }
-}
-
-function seed(kv: MemoryKV, key: string, value: unknown) {
-  kv.data.set(key, typeof value === 'string' ? value : JSON.stringify(value));
-}
+import { MemoryKV, seed } from './helpers/memory-kv.ts';
 
 function item(partial: Partial<Item> & { name: string; expiryDate: string }): Item {
   return {
