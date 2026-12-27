@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { describe, it } from 'node:test';
+import { describe, it, mock } from 'node:test';
 import { buildExpiryPushBody, buildExpiryPushPayload, digestDeliveryEnabled, filterExpiringSoon, localClock, runExpiryDigest } from '../src/scheduled/expiry-digest.ts';
 import type { Item } from '../src/types.ts';
 import { MemoryKV, seed } from './helpers/memory-kv.ts';
@@ -99,11 +99,13 @@ describe('digestDeliveryEnabled', () => {
 });
 
 describe('runExpiryDigest', () => {
-  it('continues past a malformed legacy user key and still emails later users', async () => {
+  it('continues past a malformed legacy user key and still emails later users', async (t) => {
     const kv = new MemoryKV();
     kv.data.set('user:email:legacy@example.com', 'legacy-user-id');
 
-    const timezone = new Date().getUTCHours() >= 8 ? 'UTC' : 'Etc/GMT-12';
+    mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-26T12:00:00Z') });
+    t.after(() => mock.timers.reset());
+    const timezone = 'UTC';
     const clock = localClock(new Date(), timezone);
     assert.ok(clock.hour >= 8);
 
@@ -133,11 +135,14 @@ describe('runExpiryDigest', () => {
     const originalError = console.error;
     const originalLog = console.log;
     const emailUrls: string[] = [];
+    const errorLogs: string[] = [];
     globalThis.fetch = async (input) => {
       emailUrls.push(String(input));
       return new Response('{}', { status: 200 });
     };
-    console.error = () => {};
+    console.error = (...args) => {
+      errorLogs.push(args.map(String).join(' '));
+    };
     console.log = () => {};
 
     try {
@@ -151,6 +156,10 @@ describe('runExpiryDigest', () => {
     assert.deepEqual(emailUrls, ['https://api.brevo.com/v3/smtp/email']);
     const stamp = JSON.parse(kv.data.get('digeststamp:z-user')!) as { email?: string };
     assert.equal(stamp.email, clock.date);
+    const loggedErrors = errorLogs.join('\n');
+    assert.match(loggedErrors, /SyntaxError/);
+    assert.equal(loggedErrors.includes('legacy-user-id'), false);
+    assert.equal(loggedErrors.includes('legacy@example.com'), false);
   });
 });
 

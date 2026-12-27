@@ -149,8 +149,9 @@ export async function runExpiryDigest(env: Env): Promise<void> {
         }
       } catch (err) {
         failedUsers++;
-        // Legacy keys can contain email addresses; never log the raw key.
-        console.error('expiry-digest: user processing failed, key hash', await endpointKeyHash(key), err);
+        // Legacy keys can contain emails and parser errors can echo values.
+        const diagnostic = err instanceof Error ? err.name : typeof err;
+        console.error('expiry-digest: user processing failed, key hash', await endpointKeyHash(key), diagnostic);
       }
     }
     cursor = list.list_complete ? undefined : list.cursor;
