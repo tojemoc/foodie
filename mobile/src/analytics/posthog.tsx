@@ -1,8 +1,24 @@
+import { usePathname, useSegments } from 'expo-router';
 import type { ReactNode } from 'react';
-import { PostHogProvider } from 'posthog-react-native';
+import { useEffect } from 'react';
+import { PostHogProvider, usePostHog } from 'posthog-react-native';
+import { analyticsScreenName } from './screenName';
 
 const projectToken = process.env.EXPO_PUBLIC_POSTHOG_API_KEY;
 const host = process.env.EXPO_PUBLIC_POSTHOG_HOST;
+
+function ScreenTracker() {
+  const posthog = usePostHog();
+  const segments = useSegments();
+  const pathname = usePathname();
+  const screenName = segments.length ? analyticsScreenName(segments) : null;
+
+  useEffect(() => {
+    if (screenName) void posthog.screen(screenName);
+  }, [posthog, screenName, pathname]);
+
+  return null;
+}
 
 export function AnalyticsProvider({ children }: { children: ReactNode }) {
   if (!projectToken) return <>{children}</>;
@@ -29,7 +45,9 @@ export function AnalyticsProvider({ children }: { children: ReactNode }) {
           },
         },
       }}
+      autocapture={{ captureScreens: false }}
     >
+      <ScreenTracker />
       {children}
     </PostHogProvider>
   );
