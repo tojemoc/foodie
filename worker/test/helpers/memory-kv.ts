@@ -1,3 +1,15 @@
+const encoder = new TextEncoder();
+
+function compareUtf8Bytes(a: string, b: string): number {
+  const aBytes = encoder.encode(a);
+  const bBytes = encoder.encode(b);
+  const length = Math.min(aBytes.length, bBytes.length);
+  for (let i = 0; i < length; i++) {
+    if (aBytes[i]! !== bBytes[i]!) return aBytes[i]! - bBytes[i]!;
+  }
+  return aBytes.length - bBytes.length;
+}
+
 export class MemoryKV {
   data = new Map<string, string>();
 
@@ -18,7 +30,7 @@ export class MemoryKV {
   async list({ prefix, cursor, limit }: { prefix: string; cursor?: string; limit?: number }) {
     const names = [...this.data.keys()]
       .filter((name) => name.startsWith(prefix))
-      .sort((a, b) => a.localeCompare(b));
+      .sort(compareUtf8Bytes);
     const start = cursor ? Number(cursor) : 0;
     const page = names.slice(start, limit ? start + limit : undefined);
     const end = start + page.length;
