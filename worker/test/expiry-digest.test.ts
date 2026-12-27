@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
-import { describe, it } from 'node:test';
-import { buildExpiryPushBody, buildExpiryPushPayload, digestDeliveryEnabled, filterExpiringSoon, localClock } from '../src/scheduled/expiry-digest.ts';
+import { describe, it, mock } from 'node:test';
+import { buildExpiryPushBody, buildExpiryPushPayload, digestDeliveryEnabled, filterExpiringSoon, localClock, runExpiryDigest } from '../src/scheduled/expiry-digest.ts';
 import type { Item } from '../src/types.ts';
+import { MemoryKV, seed } from './helpers/memory-kv.ts';
 
 function item(partial: Partial<Item> & { name: string; expiryDate: string }): Item {
   return {
@@ -94,6 +95,71 @@ describe('digestDeliveryEnabled', () => {
     assert.equal(digestDeliveryEnabled({ DIGEST_ENABLED: '0' }), false);
     assert.equal(digestDeliveryEnabled({ MAINTENANCE_MODE: 'true' }), false);
     assert.equal(digestDeliveryEnabled({ DIGEST_ENABLED: 'true', MAINTENANCE_MODE: '1' }), false);
+  });
+});
+
+describe('runExpiryDigest', () => {
+  it('continues past a malformed legacy user key and still emails later users', async (t) => {
+    const kv = new MemoryKV();
+    kv.data.set('user:email:legacy@example.com', 'legacy-user-id');
+
+    mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-26T12:00:00Z') });
+    t.after(() => mock.timers.reset());
+    const timezone = 'UTC';
+    const clock = localClock(new Date(), timezone);
+    assert.ok(clock.hour >= 8);
+
+    seed(kv, 'user:z-user', {
+      id: 'z-user',
+      username: 'zuser',
+      email: 'zuser@example.com',
+      createdAt: '2026-01-01T00:00:00.000Z',
+    });
+    seed(kv, 'prefs:z-user', {
+      emailDigest: true,
+      timezone,
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    });
+    seed(kv, 'items:z-user', [item({ name: 'milk', expiryDate: clock.date })]);
+
+    const env = {
+      FOODIE_KV: kv,
+      JWT_SECRET: 'test-secret',
+      BREVO_API_KEY: 'test-brevo-key',
+      FRONTEND_ORIGIN: 'https://foodie.example.com',
+      EMAIL_FROM: 'foodie@example.com',
+      EMAIL_FROM_NAME: 'Foodie',
+    } as never;
+
+    const originalFetch = globalThis.fetch;
+    const originalError = console.error;
+    const originalLog = console.log;
+    const emailUrls: string[] = [];
+    const errorLogs: string[] = [];
+    globalThis.fetch = async (input) => {
+      emailUrls.push(String(input));
+      return new Response('{}', { status: 200 });
+    };
+    console.error = (...args) => {
+      errorLogs.push(args.map(String).join(' '));
+    };
+    console.log = () => {};
+
+    try {
+      await runExpiryDigest(env);
+    } finally {
+      globalThis.fetch = originalFetch;
+      console.error = originalError;
+      console.log = originalLog;
+    }
+
+    assert.deepEqual(emailUrls, ['https://api.brevo.com/v3/smtp/email']);
+    const stamp = JSON.parse(kv.data.get('digeststamp:z-user')!) as { email?: string };
+    assert.equal(stamp.email, clock.date);
+    const loggedErrors = errorLogs.join('\n');
+    assert.match(loggedErrors, /SyntaxError/);
+    assert.equal(loggedErrors.includes('legacy-user-id'), false);
+    assert.equal(loggedErrors.includes('legacy@example.com'), false);
   });
 });
 

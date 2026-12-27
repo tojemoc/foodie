@@ -66,6 +66,7 @@ export async function runExpiryDigest(env: Env): Promise<void> {
   let emailsSent = 0;
   let pushesSent = 0;
   let skippedHour = 0;
+  let failedUsers = 0;
 
   do {
     const list = await env.FOODIE_KV.list({ prefix: 'user:', cursor });
@@ -73,84 +74,91 @@ export async function runExpiryDigest(env: Env): Promise<void> {
       const userId = key.slice('user:'.length);
       if (!userId) continue;
 
-      const user = await env.FOODIE_KV.get<User>(key, 'json');
-      if (!user?.email) continue;
+      try {
+        const user = await env.FOODIE_KV.get<User>(key, 'json');
+        if (!user?.email) continue;
 
-      const prefs = await getUserPrefs(env, userId);
-      const clock = localClock(now, prefs.timezone || DEFAULT_DIGEST_TIMEZONE);
+        const prefs = await getUserPrefs(env, userId);
+        const clock = localClock(now, prefs.timezone || DEFAULT_DIGEST_TIMEZONE);
 
-      // Before 08:00 local — wait. At/after 08:00, allow retries when stamps are unset.
-      if (clock.hour < DIGEST_LOCAL_HOUR) {
-        skippedHour++;
-        continue;
-      }
-
-      const stamp = await getDigestStamp(env, userId);
-      const wantEmail = canEmail && prefs.emailDigest && stamp.email !== clock.date;
-      const subs = canPush ? await getPushSubscriptions(env, userId) : [];
-      const pendingPush = canPush
-        ? await pendingPushSubs(subs, stamp, clock.date)
-        : [];
-
-      if (!wantEmail && !pendingPush.length && stamp.empty === clock.date) continue;
-
-      const items = (await kvGetItems(env, userId)) ?? [];
-      const expiring = filterExpiringSoon(items, clock.date);
-      if (!expiring.length) {
-        if (stamp.empty !== clock.date) {
-          await putDigestStamp(env, userId, { ...stamp, empty: clock.date });
+        // Before 08:00 local — wait. At/after 08:00, allow retries when stamps are unset.
+        if (clock.hour < DIGEST_LOCAL_HOUR) {
+          skippedHour++;
+          continue;
         }
-        continue;
-      }
 
-      processed++;
-      const nextStamp: DigestDeliveryStamp = {
-        ...stamp,
-        pushByEndpoint: { ...(stamp.pushByEndpoint ?? {}) },
-      };
+        const stamp = await getDigestStamp(env, userId);
+        const wantEmail = canEmail && prefs.emailDigest && stamp.email !== clock.date;
+        const subs = canPush ? await getPushSubscriptions(env, userId) : [];
+        const pendingPush = canPush
+          ? await pendingPushSubs(subs, stamp, clock.date)
+          : [];
 
-      if (wantEmail) {
-        const html = buildDigestHtml(expiring, env.FRONTEND_ORIGIN || 'https://foodie.tjm.sk');
-        const result = await sendBrevoEmail({
-          apiKey:    env.BREVO_API_KEY!,
-          to:        user.email,
-          fromEmail: env.EMAIL_FROM      || 'foodie@tjm.sk',
-          fromName:  env.EMAIL_FROM_NAME || 'Foodie',
-          subject:   `Foodie — ${expiring.length} item(s) expiring in the next week`,
-          html,
-        });
-        if (result.ok) {
-          emailsSent++;
-          nextStamp.email = clock.date;
-        } else {
-          console.error('expiry-digest: Brevo failed for', userId, result.body);
+        if (!wantEmail && !pendingPush.length && stamp.empty === clock.date) continue;
+
+        const items = (await kvGetItems(env, userId)) ?? [];
+        const expiring = filterExpiringSoon(items, clock.date);
+        if (!expiring.length) {
+          if (stamp.empty !== clock.date) {
+            await putDigestStamp(env, userId, { ...stamp, empty: clock.date });
+          }
+          continue;
         }
-      }
 
-      if (pendingPush.length) {
-        const delivered = await sendExpiryPush(env, userId, expiring, pendingPush);
-        pushesSent += delivered.length;
-        for (const hash of delivered) {
-          nextStamp.pushByEndpoint![hash] = clock.date;
+        processed++;
+        const nextStamp: DigestDeliveryStamp = {
+          ...stamp,
+          pushByEndpoint: { ...(stamp.pushByEndpoint ?? {}) },
+        };
+
+        if (wantEmail) {
+          const html = buildDigestHtml(expiring, env.FRONTEND_ORIGIN || 'https://foodie.tjm.sk');
+          const result = await sendBrevoEmail({
+            apiKey:    env.BREVO_API_KEY!,
+            to:        user.email,
+            fromEmail: env.EMAIL_FROM      || 'foodie@tjm.sk',
+            fromName:  env.EMAIL_FROM_NAME || 'Foodie',
+            subject:   `Foodie — ${expiring.length} item(s) expiring in the next week`,
+            html,
+          });
+          if (result.ok) {
+            emailsSent++;
+            nextStamp.email = clock.date;
+          } else {
+            console.error('expiry-digest: Brevo failed for', userId, result.body);
+          }
         }
-        // Drop legacy whole-channel stamp once we track per subscription.
-        if (nextStamp.push === clock.date) delete nextStamp.push;
-      }
 
-      if (
-        nextStamp.email !== stamp.email ||
-        nextStamp.push !== stamp.push ||
-        nextStamp.empty !== stamp.empty ||
-        JSON.stringify(nextStamp.pushByEndpoint ?? {}) !== JSON.stringify(stamp.pushByEndpoint ?? {})
-      ) {
-        await putDigestStamp(env, userId, nextStamp);
+        if (pendingPush.length) {
+          const delivered = await sendExpiryPush(env, userId, expiring, pendingPush);
+          pushesSent += delivered.length;
+          for (const hash of delivered) {
+            nextStamp.pushByEndpoint![hash] = clock.date;
+          }
+          // Drop legacy whole-channel stamp once we track per subscription.
+          if (nextStamp.push === clock.date) delete nextStamp.push;
+        }
+
+        if (
+          nextStamp.email !== stamp.email ||
+          nextStamp.push !== stamp.push ||
+          nextStamp.empty !== stamp.empty ||
+          JSON.stringify(nextStamp.pushByEndpoint ?? {}) !== JSON.stringify(stamp.pushByEndpoint ?? {})
+        ) {
+          await putDigestStamp(env, userId, nextStamp);
+        }
+      } catch (err) {
+        failedUsers++;
+        // Legacy keys can contain emails and parser errors can echo values.
+        const diagnostic = err instanceof Error ? err.name : typeof err;
+        console.error('expiry-digest: user processing failed, key hash', await endpointKeyHash(key), diagnostic);
       }
     }
     cursor = list.list_complete ? undefined : list.cursor;
   } while (cursor);
 
   console.log(
-    `expiry-digest: done — delivered users ${processed}, emails ${emailsSent}, pushes ${pushesSent}, wrong-hour ${skippedHour}`,
+    `expiry-digest: done — delivered users ${processed}, emails ${emailsSent}, pushes ${pushesSent}, wrong-hour ${skippedHour}, failed users ${failedUsers}`,
   );
 }
 
