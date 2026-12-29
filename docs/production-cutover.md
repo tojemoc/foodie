@@ -151,4 +151,4 @@ If either list has a run, cancel it before it reaches its deploy step (`gh run c
 
 The shared **Store Build and Submit** workflow can be manually dispatched to rebuild/resubmit one platform without creating a release/tag; use this for binary recovery.
 
-Required GitHub secrets: `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `EXPO_TOKEN`, and `POSTHOG_CLI_API_KEY`.
+Required GitHub secrets: `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, and `EXPO_TOKEN`. PostHog source-map upload uses GitHub OIDC trusted workload identity from committed `posthog.json`; the PostHog project must trust `tojemoc/foodie` manual (`workflow_dispatch`) store-build runs with `error_tracking:write`.

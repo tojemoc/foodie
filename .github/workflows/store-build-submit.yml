@@ -33,8 +33,6 @@ on:
     secrets:
       EXPO_TOKEN:
         required: true
-      POSTHOG_CLI_API_KEY:
-        required: true
   workflow_dispatch:
     inputs:
       platform:
@@ -80,6 +78,7 @@ jobs:
     permissions:
       contents: read
       checks: write
+      id-token: write
     name: Build and submit ${{ inputs.platform }} (${{ inputs.profile }})
     concurrency:
       group: store-${{ inputs.profile }}-${{ inputs.platform }}
@@ -132,7 +131,6 @@ jobs:
         working-directory: mobile
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
-          POSTHOG_CLI_API_KEY: ${{ secrets.POSTHOG_CLI_API_KEY }}
           NODE_ENV: production
           EAS_BUILD_NO_EXPO_GO_WARNING: 'true'
           APP_BASE_VERSION: ${{ inputs.base_version }}

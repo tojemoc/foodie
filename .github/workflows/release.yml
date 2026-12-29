@@ -152,6 +152,7 @@ jobs:
     permissions:
       contents: read
       checks: write
+      id-token: write
     uses: ./.github/workflows/store-build-submit.yml
     with:
       platform: android
@@ -161,7 +162,6 @@ jobs:
       version_label: ${{ needs.version.outputs.version }}
     secrets:
       EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
-      POSTHOG_CLI_API_KEY: ${{ secrets.POSTHOG_CLI_API_KEY }}
 
   build-submit-ios-production:
     name: Build and submit iOS (production)
@@ -171,6 +171,7 @@ jobs:
     permissions:
       contents: read
       checks: write
+      id-token: write
     uses: ./.github/workflows/store-build-submit.yml
     with:
       platform: ios
@@ -181,4 +182,3 @@ jobs:
       version_label: ${{ needs.version.outputs.version }}
     secrets:
       EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
-      POSTHOG_CLI_API_KEY: ${{ secrets.POSTHOG_CLI_API_KEY }}
