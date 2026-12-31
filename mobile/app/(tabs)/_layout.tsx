@@ -1,5 +1,6 @@
 import FontAwesome from '@expo/vector-icons/FontAwesome';
 import { Redirect, Tabs, useGlobalSearchParams, usePathname } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { hasAuthCredentialForPath, shouldRedirectToAuth } from '../../src/auth/access';
 import { useSession } from '../../src/auth/session';
 import { colors } from '../../src/theme/colors';
@@ -12,6 +13,7 @@ function TabBarIcon(props: {
 }
 
 export default function TabLayout() {
+  const insets = useSafeAreaInsets();
   const { session, ready, guestMode } = useSession();
   const params = useGlobalSearchParams();
   const pathname = usePathname();
@@ -30,6 +32,10 @@ export default function TabLayout() {
         tabBarStyle: {
           backgroundColor: colors.bgElevated,
           borderTopColor: colors.border,
+          // Android edge-to-edge places the system navigation buttons over the
+          // bottom of the window. Reserve their inset so the tabs stay clear.
+          paddingBottom: insets.bottom,
+          height: 58 + insets.bottom,
         },
         headerStyle: { backgroundColor: colors.bg },
         headerTintColor: colors.text,

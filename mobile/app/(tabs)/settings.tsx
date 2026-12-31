@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Platform, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import { useRouter } from 'expo-router';
+import { useFocusEffect, useRouter } from 'expo-router';
 import { Button, SectionTitle } from '../../src/components/Button';
 import { SyncBadge } from '../../src/components/SyncBadge';
 import { useSession } from '../../src/auth/session';
@@ -98,6 +98,24 @@ export default function SettingsScreen() {
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  // A household can be joined from another device while this screen is open.
+  // Refresh membership while focused so the creator sees the new member without
+  // navigating away and back (Android often keeps the Settings tab mounted).
+  useFocusEffect(useCallback(() => {
+    if (!sessionRef.current) return undefined;
+    const poll = async () => {
+      const gen = ++hhGen.current;
+      const result = await fetchHousehold();
+      if (result.error || gen !== hhGen.current || !sessionRef.current) return;
+      setHousehold(result.household ?? null);
+      setPendingLeave(result.pendingLeave ?? null);
+      setPendingDelete(result.pendingDelete ?? null);
+    };
+    void poll();
+    const timer = setInterval(() => void poll(), 5000);
+    return () => clearInterval(timer);
+  }, []));
 
   async function onEnablePush() {
     setBusy(true);

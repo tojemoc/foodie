@@ -206,7 +206,7 @@ export default function AddItemScreen() {
     setStatusMsg('Reading best-before date…');
     const gen = opGen.current;
     try {
-      const photo = await cameraRef.current.takePictureAsync({ quality: 0.9 });
+      const photo = await cameraRef.current.takePictureAsync({ quality: 1 });
       if (!photo?.uri) throw new Error('No photo');
       const ocr = await recognizeTextFromImageUri(photo.uri);
       if (gen !== opGen.current) return;
