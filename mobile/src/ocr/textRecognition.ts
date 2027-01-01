@@ -22,8 +22,10 @@ type Recognizer = (uri: string) => Promise<string>;
 export async function recognizeTextFromImageUri(uri: string): Promise<OcrResult> {
   const prepared = await ImageManipulator.manipulateAsync(
     uri,
-    [{ resize: { width: 1280 } }],
-    { compress: 0.85, format: ImageManipulator.SaveFormat.JPEG },
+    // Keep substantially more label detail than the old 1280px pass. Small
+    // stamped dates are often the only text the user needs us to recognize.
+    [{ resize: { width: 2048 } }],
+    { compress: 0.96, format: ImageManipulator.SaveFormat.JPEG },
   );
 
   const recognize = await resolveRecognizer();
